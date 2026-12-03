@@ -187,15 +187,17 @@ async fn a_full_queue_drops_without_blocking() {
         latencies.push(started.elapsed());
         tokio::task::yield_now().await;
     }
-    // The first call starts the worker; every later one, accepted or dropped, must not wait.
+    // The first call starts the worker; every later one, accepted or dropped, must not wait. The
+    // backend never answers here, so a call that waited would take far longer than these bounds,
+    // which leave room for a busy CI runner.
     assert!(
-        latencies[0] < Duration::from_millis(20),
+        latencies[0] < Duration::from_millis(100),
         "first call {:?}",
         latencies[0]
     );
     let slowest = latencies[1..].iter().max().unwrap();
     assert!(
-        *slowest < Duration::from_millis(1),
+        *slowest < Duration::from_millis(50),
         "a spawn_emit took {slowest:?}"
     );
     assert!(

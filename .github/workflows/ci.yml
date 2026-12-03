@@ -199,7 +199,8 @@ jobs:
           cd fuzz
           mkdir -p artifacts/${{ matrix.target }} corpus/${{ matrix.target }}
           cp ../tests/interop_corpus/*.json corpus/${{ matrix.target }}/  # seed with real events
-          cargo +nightly fuzz run ${{ matrix.target }} corpus/${{ matrix.target }} -- \
+          # The prebuilt cargo-fuzz defaults to its own musl target, which sanitizers cannot use.
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} corpus/${{ matrix.target }} -- \
             -max_total_time=120 \
             -artifact_prefix=artifacts/${{ matrix.target }}/
       - if: failure()
