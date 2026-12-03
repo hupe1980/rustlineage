@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `JsonlStore::open` (and `serve --store`) creates missing parent directories.
+
 ## 0.1.2 — 2026-12-03
 
 - `openlineage.yml`: a YAML alias bomb is refused after 10,000 replayed events, at once.

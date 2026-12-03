@@ -146,13 +146,16 @@ pub struct JsonlStore {
 }
 
 impl JsonlStore {
-    /// Open or create `path` and lock it for this process.
+    /// Open or create `path`, and any missing parent directories, and lock it for this process.
     ///
     /// # Errors
     ///
     /// The file cannot be opened, or another process holds it.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
         let file = OpenOptions::new()
             .read(true)
             .append(true)

@@ -212,3 +212,11 @@ async fn the_memory_store_keeps_the_newest() {
         .collect();
     assert_eq!(seqs, [3, 4, 5]);
 }
+
+#[test]
+fn a_file_store_creates_missing_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("var/rustlineage/lineage.jsonl");
+    JsonlStore::open(&path).unwrap();
+    assert!(path.exists());
+}
