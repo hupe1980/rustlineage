@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 — 2026-12-03
+## 0.1.2 — 2026-12-03
 
 - `openlineage.yml`: a YAML alias bomb is refused after 10,000 replayed events, at once.
 - Package metadata points at the renamed repository and the documentation site.
