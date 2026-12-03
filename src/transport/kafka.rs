@@ -3,7 +3,7 @@
 
 use crate::config;
 use crate::facets::Parent;
-use crate::{Error, Event, Result, Transport};
+use crate::{Destination, Error, Event, Result, Transport};
 use krafka::auth::{AuthConfig, TlsConfig};
 use krafka::producer::{Acks, Producer};
 use krafka::{Kafka, Record};
@@ -53,9 +53,8 @@ impl KafkaTransport {
     /// Set a producer property: `client.id`, `acks`, `compression.type`, `security.protocol`,
     /// `sasl.mechanism`, `sasl.username`, `sasl.password`, `ssl.ca.location`,
     /// `ssl.certificate.location`, `ssl.key.location`. Values are treated as secrets.
-    pub fn property(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.properties
-            .insert(name.into(), SecretString::from(value.into()));
+    pub fn property(mut self, name: impl Into<String>, value: impl Into<SecretString>) -> Self {
+        self.properties.insert(name.into(), value.into());
         self
     }
 
@@ -201,6 +200,15 @@ impl Transport for KafkaTransport {
             .await
             .map(|_| ())
             .map_err(|e| Error::retryable(format!("kafka: send to {} failed: {e}", self.topic)))
+    }
+
+    fn destination(&self) -> Destination {
+        let protocol = self.get("security.protocol").unwrap_or("PLAINTEXT");
+        Destination::Kafka {
+            brokers: self.get("bootstrap.servers").unwrap_or_default().to_owned(),
+            topic: self.topic.clone(),
+            tls: protocol.eq_ignore_ascii_case("SSL") || protocol.eq_ignore_ascii_case("SASL_SSL"),
+        }
     }
 }
 

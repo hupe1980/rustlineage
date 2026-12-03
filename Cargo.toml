@@ -48,7 +48,7 @@ flate2 = { version = "1", optional = true }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 jsonschema = { version = "0.64", optional = true, default-features = false }
 # aws-lc-rs: the same TLS crypto backend reqwest uses, so only one ships.
-krafka = { version = "0.32", optional = true, default-features = false, features = ["rustls-aws-lc-rs"] }
+krafka = { version = "0.33", optional = true, default-features = false, features = ["rustls-aws-lc-rs"] }
 regex-lite = { version = "0.1", optional = true }
 reqwest = { version = "0.13", optional = true, default-features = false, features = ["json", "rustls", "form"] }
 secrecy = { version = "0.10", optional = true }
@@ -61,7 +61,7 @@ url = { version = "2", optional = true }
 
 [dev-dependencies]
 jsonschema = { version = "0.64", default-features = false }
-krafka = { version = "0.32", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
+krafka = { version = "0.33", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
 rcgen = "0.14"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "process"] }

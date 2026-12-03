@@ -6,12 +6,13 @@ mod run;
 pub use delivery::{FlushReport, RetryPolicy, Stats};
 pub use run::{ActiveRun, RunBuilder};
 
-use crate::config::{self, Extras};
+use crate::config::{self, ConfigSource, Extras};
 use crate::facets::{EnvironmentVariables, JobTags, RunTags, Tag};
 use crate::transport::{ConsoleTransport, Disabled, HttpTransport};
-use crate::{Error, Event, Result, Transport};
+use crate::{Destination, Error, Event, Result, Transport};
 use delivery::{Counters, Delivery, Queue};
 use secrecy::SecretString;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -49,6 +50,7 @@ pub struct Client {
 struct Inner {
     delivery: Arc<Delivery>,
     producer: String,
+    source: ConfigSource,
     extras: Extras,
     disabled: bool,
     capacity: usize,
@@ -64,6 +66,7 @@ enum Slot {
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client")
+            .field("source", &self.inner.source)
             .field("transport", &self.inner.delivery.transport)
             .field("producer", &self.inner.producer)
             .field("retry", &self.inner.delivery.policy)
@@ -82,11 +85,34 @@ impl Client {
     ///
     /// [`Error::Config`], naming the file or variable and the key that is wrong.
     pub fn from_env() -> Result<Self> {
-        let loaded = config::from_env()?;
+        Self::from_loaded(config::from_env()?)
+    }
+
+    /// A client configured from the `openlineage.yml` at `path`, for an application that keeps
+    /// its configuration in its own directory. Everything else is as for
+    /// [`from_env`](Self::from_env): `OPENLINEAGE__…` variables overlay the file and
+    /// `OPENLINEAGE_DISABLED` wins; `OPENLINEAGE_CONFIG` and the usual locations are not consulted.
+    ///
+    /// ```no_run
+    /// # fn main() -> rustlineage::Result<()> {
+    /// let client = rustlineage::Client::from_file("/etc/my-app/openlineage.yml")?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] when `path` is not a readable file (never a fallback), or as for
+    /// `from_env`.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+        Self::from_loaded(config::from_file(path.as_ref())?)
+    }
+
+    fn from_loaded(loaded: config::Loaded) -> Result<Self> {
         let mut builder = Self::builder()
             .transport_arc(loaded.transport)
             .extras(loaded.extras);
         builder.disabled = loaded.disabled;
+        builder.source = loaded.source;
         if let Some(capacity) = loaded.queue_capacity {
             builder = builder.queue_capacity(capacity);
         }
@@ -136,10 +162,13 @@ impl Client {
     /// [`Error::Timeout`] when an attempt is still running at `max_elapsed`, or the transport's
     /// last error. Failures are also logged and counted in [`stats`](Self::stats).
     pub async fn emit(&self, event: impl Into<Event>) -> Result<()> {
-        match self.prepare(event.into())? {
-            Some(event) => self.inner.delivery.send(&event).await,
-            None => Ok(()),
+        let Prepared::Ready(event) = self.prepare(event)? else {
+            return Ok(());
+        };
+        if matches!(*self.slot(), Slot::Closed) {
+            return Err(Error::Closed);
         }
+        self.inner.delivery.send(&event).await
     }
 
     /// Validate `event` and queue it for delivery in the background; never waits. Tags, filters
@@ -152,7 +181,7 @@ impl Client {
     /// [`Stats::dropped`]), [`Error::Closed`] after `shutdown`, [`Error::NoRuntime`] outside a
     /// Tokio runtime.
     pub fn spawn_emit(&self, event: impl Into<Event>) -> Result<()> {
-        let Some(event) = self.prepare(event.into())? else {
+        let Prepared::Ready(event) = self.prepare(event)? else {
             return Ok(());
         };
         let mut slot = self.slot();
@@ -219,22 +248,65 @@ impl Client {
         &self.inner.producer
     }
 
+    /// Where events go, for checks at startup. Holds no credentials.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = rustlineage::Client::from_env()?;
+    /// if client.destination().plaintext() {
+    ///     return Err("refusing to send lineage unencrypted".into());
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn destination(&self) -> Destination {
+        self.inner.delivery.transport.destination()
+    }
+
+    /// Where the configuration came from.
+    pub fn source(&self) -> &ConfigSource {
+        &self.inner.source
+    }
+
     fn slot(&self) -> MutexGuard<'_, Slot> {
         self.inner.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Filters, configured tags and environment variables, producer, validation.
-    fn prepare(&self, mut event: Event) -> Result<Option<Event>> {
+    /// `event` exactly as [`emit`](Self::emit) and [`spawn_emit`](Self::spawn_emit) would send
+    /// it — filters, configured tags, environment-variable facet, producer, validation — without
+    /// sending it. Preparing a prepared event changes nothing, so an application can keep the
+    /// copy it shows and send the same event:
+    ///
+    /// ```
+    /// use rustlineage::{Client, Job, Prepared, RunEvent};
+    ///
+    /// # #[tokio::main] async fn main() -> rustlineage::Result<()> {
+    /// let client = Client::disabled();
+    /// let event = RunEvent::start(uuid::Uuid::now_v7(), Job::new("ns", "job"));
+    /// match client.prepare(event)? {
+    ///     Prepared::Ready(event) => {
+    ///         let shown = event.clone(); // what the backend receives
+    ///         client.spawn_emit(event)?;
+    ///     }
+    ///     Prepared::Skipped(why) => println!("not sent: {why}"),
+    ///     _ => {}
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Validation`], as `emit` would return it.
+    pub fn prepare(&self, event: impl Into<Event>) -> Result<Prepared> {
+        let mut event = event.into();
         if self.inner.disabled {
-            return Ok(None);
-        }
-        if matches!(*self.slot(), Slot::Closed) {
-            return Err(Error::Closed);
+            return Ok(Prepared::Skipped(Skip::Disabled));
         }
         let extras = &self.inner.extras;
         if let Event::Run(run) = &mut event {
-            if extras.filters.iter().any(|f| f.matches(&run.job.name)) {
-                return Ok(None);
+            if let Some(filter) = extras.filters.iter().find(|f| f.matches(&run.job.name)) {
+                return Ok(Prepared::Skipped(Skip::Filtered {
+                    rule: filter.describe(),
+                }));
             }
             if !extras.env_names.is_empty() && !run.run.facets.contains_key("environmentVariables")
             {
@@ -261,7 +333,43 @@ impl Client {
         };
         event.set_producer(producer);
         event.validate()?;
-        Ok(Some(event))
+        Ok(Prepared::Ready(event))
+    }
+}
+
+/// What [`Client::prepare`] decided.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "returned and matched at once; a box would make every caller write `*event`"
+)]
+pub enum Prepared {
+    /// The event as it will be sent.
+    Ready(Event),
+    /// Nothing will be sent.
+    Skipped(Skip),
+}
+
+/// Why an event is not sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Skip {
+    /// The client is disabled (`OPENLINEAGE_DISABLED=true` or [`Client::disabled`]).
+    Disabled,
+    /// A configured filter matches the job.
+    Filtered {
+        /// The rule as configured: `exact noisy_job`, `regex tmp_.*`.
+        rule: String,
+    },
+}
+
+impl std::fmt::Display for Skip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("lineage is disabled"),
+            Self::Filtered { rule } => write!(f, "filtered by {rule}"),
+        }
     }
 }
 
@@ -297,7 +405,6 @@ fn merge_tags(existing: &mut Vec<Tag>, configured: Vec<Tag>) {
 ///     .build()?;
 /// # Ok(()) }
 /// ```
-#[derive(Default)]
 pub struct ClientBuilder {
     url: Option<String>,
     api_key: Option<SecretString>,
@@ -307,6 +414,23 @@ pub struct ClientBuilder {
     capacity: Option<usize>,
     extras: Extras,
     disabled: bool,
+    source: ConfigSource,
+}
+
+impl Default for ClientBuilder {
+    fn default() -> Self {
+        Self {
+            url: None,
+            api_key: None,
+            transport: None,
+            producer: None,
+            retry: None,
+            capacity: None,
+            extras: Extras::default(),
+            disabled: false,
+            source: ConfigSource::Code,
+        }
+    }
 }
 
 impl std::fmt::Debug for ClientBuilder {
@@ -327,9 +451,9 @@ impl ClientBuilder {
         self
     }
 
-    /// Bearer token for [`url`](Self::url).
-    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.api_key = Some(SecretString::from(api_key.into()));
+    /// Bearer token for [`url`](Self::url). Takes a `&str`, a `String` or a [`SecretString`].
+    pub fn api_key(mut self, api_key: impl Into<SecretString>) -> Self {
+        self.api_key = Some(api_key.into());
         self
     }
 
@@ -379,7 +503,7 @@ impl ClientBuilder {
             (None, Some(url)) => {
                 let mut http = HttpTransport::builder(url);
                 if let Some(key) = self.api_key {
-                    http = http.api_key_secret(key);
+                    http = http.api_key(key);
                 }
                 Arc::new(http.build()?)
             }
@@ -393,6 +517,7 @@ impl ClientBuilder {
                     counters: Counters::default(),
                 }),
                 producer: self.producer.unwrap_or_else(|| DEFAULT_PRODUCER.into()),
+                source: self.source,
                 extras: self.extras,
                 disabled: self.disabled,
                 capacity: self.capacity.unwrap_or(DEFAULT_QUEUE_CAPACITY),

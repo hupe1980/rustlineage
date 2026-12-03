@@ -21,6 +21,7 @@
 mod auth;
 mod composite;
 mod console;
+mod destination;
 mod file;
 mod http;
 #[cfg(feature = "kafka")]
@@ -28,6 +29,8 @@ mod kafka;
 
 pub use composite::CompositeTransport;
 pub use console::ConsoleTransport;
+pub use destination::Destination;
+pub(crate) use destination::is_loopback;
 pub use file::FileTransport;
 pub use http::{HttpTransport, HttpTransportBuilder};
 #[cfg(feature = "kafka")]
@@ -64,6 +67,14 @@ use crate::{Event, Result};
 pub trait Transport: Send + Sync + std::fmt::Debug {
     /// Deliver one event; return when the destination accepted it.
     async fn send(&self, event: &Event) -> Result<()>;
+
+    /// Where it sends, for [`Client::destination`](crate::Client::destination). The default
+    /// names the type; override it when the application checks destinations.
+    fn destination(&self) -> Destination {
+        Destination::Custom {
+            name: std::any::type_name::<Self>(),
+        }
+    }
 }
 
 /// Discards everything; used when lineage is disabled.
@@ -74,6 +85,10 @@ pub(crate) struct Disabled;
 impl Transport for Disabled {
     async fn send(&self, _event: &Event) -> Result<()> {
         Ok(())
+    }
+
+    fn destination(&self) -> Destination {
+        Destination::Disabled
     }
 }
 

@@ -1,10 +1,11 @@
-//! Console transport: one JSON line per event on standard output.
+//! Console transport: one JSON line per event on standard error.
 
-use crate::{Event, Result, Transport};
+use crate::{Destination, Event, Result, Transport};
 use std::io::Write;
 
-/// Writes each event as one JSON line to standard output — pipe it into `jq`. The default when
-/// nothing is configured.
+/// Writes each event as one JSON line to standard error, like the Python and Java clients' console
+/// transports, so a program's standard output stays its own. The default when nothing is
+/// configured. For standard output, use [`FileTransport::append("/dev/stdout")`](crate::FileTransport).
 ///
 /// ```
 /// # fn main() -> rustlineage::Result<()> {
@@ -26,7 +27,11 @@ impl Transport for ConsoleTransport {
     async fn send(&self, event: &Event) -> Result<()> {
         let mut line = super::to_json(event)?;
         line.push(b'\n');
-        std::io::stdout().lock().write_all(&line)?;
+        std::io::stderr().lock().write_all(&line)?;
         Ok(())
+    }
+
+    fn destination(&self) -> Destination {
+        Destination::Console
     }
 }

@@ -145,18 +145,23 @@ transport:
     type: api_key # the key from OPENLINEAGE__TRANSPORT__AUTH__APIKEY, kept out of the file
 ```
 
-Looked up in `$OPENLINEAGE_CONFIG`, `./openlineage.yml`, `~/.openlineage/openlineage.yml`, merged
-with `OPENLINEAGE__TRANSPORT__URL=…` style variables; `OPENLINEAGE_URL` + `OPENLINEAGE_API_KEY`
-work too, and `OPENLINEAGE_DISABLED=true` turns it all off. Transports: `http` (API key, JWT,
-OAuth2 client credentials, custom CA, mTLS, gzip), `console`, `file`, `composite`, `kafka`.
-Tags, environment-variable facets and job filters come from the same file. The client logs once
-which source it used and where events go — without credentials. Errors name the file and the key:
+Looked up in `$OPENLINEAGE_CONFIG`, `./openlineage.yml`, `~/.openlineage/openlineage.yml` (or the
+path given to `Client::from_file`), merged with `OPENLINEAGE__TRANSPORT__URL=…` style variables;
+`OPENLINEAGE_URL` + `OPENLINEAGE_API_KEY` work too, and `OPENLINEAGE_DISABLED=true` turns it all
+off. Transports: `http` (API key, JWT, OAuth2 client credentials, custom CA, mTLS, gzip), `console`
+(standard error), `file`, `composite`, `kafka`. Tags, environment-variable facets and job filters
+come from the same file.
+
+The client logs once which source it used and where events go, without credentials;
+`client.source()` and `client.destination()` return the same, so a service can refuse plaintext at
+startup with `client.destination().plaintext()`. Errors name the file and the key:
 
 ```text
 configuration error in ./openlineage.yml at `transport.verify`: turning TLS verification off is not supported; trust a private CA with sslContext.caCertPath
 ```
 
-Or in code: `Client::builder().url("https://lineage.example.com").api_key(key).build()?`.
+Or in code: `Client::builder().url("https://lineage.example.com").api_key(key).build()?`; every
+credential parameter takes a `SecretString` as well as a string.
 
 ### Delivery
 
@@ -167,6 +172,8 @@ Or in code: `Client::builder().url("https://lineage.example.com").api_key(key).b
   full queue drops and counts instead of blocking your job.
 - `flush(timeout)` and `shutdown(timeout)` report what was still pending; `stats()` counts sent,
   failed, dropped and retried events.
+- `prepare(event)` gives you the event exactly as it will be sent — tags, facets, producer — or why
+  it will not be; send that same copy and what you show is what the backend got.
 
 A custom transport is one method:
 

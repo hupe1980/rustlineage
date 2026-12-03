@@ -4,7 +4,7 @@
 use super::auth::{Auth, Grant, TokenProvider, read_capped};
 use crate::config::{self, lenient_f64};
 use crate::error::{MAX_EXCERPT, excerpt};
-use crate::{Error, Event, Result, Transport};
+use crate::{Destination, Error, Event, Result, Transport};
 use reqwest::header::{
     AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
 };
@@ -105,6 +105,12 @@ impl Transport for HttpTransport {
             retry_after,
         })
     }
+
+    fn destination(&self) -> Destination {
+        Destination::Http {
+            url: config::redact_url(self.url.as_str()),
+        }
+    }
 }
 
 fn chain(error: &dyn std::error::Error) -> String {
@@ -180,20 +186,21 @@ impl HttpTransportBuilder {
         self
     }
 
-    /// Send `Authorization: Bearer {key}`.
-    pub fn api_key(self, key: impl Into<String>) -> Self {
-        self.api_key_secret(SecretString::from(key.into()))
-    }
-
-    pub(crate) fn api_key_secret(mut self, key: SecretString) -> Self {
-        self.auth = Auth::ApiKey(key);
+    /// Send `Authorization: Bearer {key}`. Takes a `&str`, a `String` or a
+    /// [`SecretString`](crate::SecretString).
+    pub fn api_key(mut self, key: impl Into<SecretString>) -> Self {
+        self.auth = Auth::ApiKey(key.into());
         self
     }
 
     /// Exchange `api_key` for a JWT at `token_endpoint`, refreshed before it expires.
-    pub fn jwt(mut self, api_key: impl Into<String>, token_endpoint: impl Into<String>) -> Self {
+    pub fn jwt(
+        mut self,
+        api_key: impl Into<SecretString>,
+        token_endpoint: impl Into<String>,
+    ) -> Self {
         let grant = Grant::Jwt {
-            api_key: SecretString::from(api_key.into()),
+            api_key: api_key.into(),
             grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer".into(),
             response_type: "token".into(),
         };
@@ -205,12 +212,12 @@ impl HttpTransportBuilder {
     pub fn oauth2(
         mut self,
         client_id: impl Into<String>,
-        client_secret: impl Into<String>,
+        client_secret: impl Into<SecretString>,
         token_endpoint: impl Into<String>,
     ) -> Self {
         let grant = Grant::OAuth2 {
             client_id: client_id.into(),
-            client_secret: SecretString::from(client_secret.into()),
+            client_secret: client_secret.into(),
             scope: None,
             in_body: false,
         };
@@ -226,9 +233,8 @@ impl HttpTransportBuilder {
 
     /// An extra header; it may override `Content-Type` and `Authorization`. Values are
     /// treated as secrets.
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers
-            .push((name.into(), SecretString::from(value.into())));
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<SecretString>) -> Self {
+        self.headers.push((name.into(), value.into()));
         self
     }
 
@@ -307,9 +313,7 @@ impl HttpTransportBuilder {
             value.set_sensitive(true);
             headers.insert(name, value);
         }
-        let loopback = matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
-            || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
-            || url.host_str() == Some("localhost");
+        let loopback = url.host_str().is_some_and(super::is_loopback);
         if url.scheme() == "http" && !loopback && (self.auth.is_some() || !headers.is_empty()) {
             tracing::warn!(
                 host = url.host_str().unwrap_or_default(),

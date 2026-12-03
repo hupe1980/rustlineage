@@ -30,7 +30,11 @@ tags:
 4. `OPENLINEAGE_URL` (+ `OPENLINEAGE_ENDPOINT`, `OPENLINEAGE_API_KEY`) when no transport type is
    configured; with a `composite` transport whose `transports` is a map, it is added as a child
    named `default_http` (unless one has that name already).
-5. Nothing at all: events go to the console, with a warning.
+5. Nothing at all: events go to the console (standard error), with a warning.
+
+`Client::from_file(path)` reads that file instead of step 2's lookup, for an application with its
+own configuration directory; a missing file is an error, never a fallback. Steps 1, 3 and 4 apply
+as above.
 
 The client logs one `info` line naming the source and the destination (credentials, query and
 fragment removed). Files over 1 MiB are refused, and so are YAML alias bombs.
@@ -92,11 +96,14 @@ Keys are accepted in camelCase, snake_case and lower case (`apiKey`, `api_key`, 
 ### `console`, `file`, `noop`
 
 ```yaml
-transport: { type: console }                # one JSON line per event on stdout
+transport: { type: console }                # one JSON line per event on stderr
 transport: { type: file, log_file_path: /var/log/lineage.jsonl, append: true }
 transport: { type: file, log_file_path: /var/log/lineage/event }  # event-20261202-101112.123456.json each
 transport: { type: noop }
 ```
+
+The console uses standard error, as the Python and Java clients' do, so a program's own output
+stays parseable. For standard output, use `file` with `log_file_path: /dev/stdout`.
 
 ### `composite`
 
@@ -160,7 +167,7 @@ Every run event also carries the tag `openlineage_client_version` (source `OPENL
 ```rust
 let client = Client::builder()
     .url("https://lineage.example.com")
-    .api_key(key)
+    .api_key(key)                         // &str, String or SecretString
     .producer("https://github.com/acme/etl")
     .retry(RetryPolicy::default().attempts(3))
     .queue_capacity(1_000)
@@ -170,6 +177,22 @@ let client = Client::builder()
     .transport(HttpTransport::builder(url).oauth2(id, secret, token_url).gzip().build()?)
     .build()?;
 ```
+
+## Checking where events go
+
+The client says what it resolved, so an application can enforce its own rules at startup:
+
+```rust
+let client = Client::from_env()?;
+if client.destination().plaintext() {     // http:// or Kafka without TLS, to a non-loopback host
+    return Err("refusing to send lineage unencrypted".into());
+}
+tracing::info!(source = %client.source(), destination = %client.destination());
+```
+
+`destination()` is a `Destination` (`Http`, `Kafka`, `File`, `Console`, `Composite`, `Disabled`,
+`Custom`) without credentials; `source()` is the file, the environment, code or the defaults. A
+custom transport reports its type name, or what its `Transport::destination` returns.
 
 ## Errors
 

@@ -22,9 +22,10 @@ RUST_LOG=rustlineage=debug cargo run
 ## Nothing shows up in the backend
 
 - Look for `OpenLineage client configured source=… destination=…`. It says which file or variable
-  won and where events go.
-- `no OpenLineage transport configured; printing events to the console`: no file was found and no
-  variable set. Check `OPENLINEAGE_CONFIG`, the working directory, and `~/.openlineage/`.
+  won and where events go; `client.source()` and `client.destination()` give the same answer in
+  code.
+- `no OpenLineage transport configured; printing events to the console (standard error)`: no file
+  was found and no variable set. Check `OPENLINEAGE_CONFIG`, the working directory, and `~/.openlineage/`.
 - `OpenLineage is disabled`: `OPENLINEAGE_DISABLED=true` is set.
 - The job is matched by a `filters` entry.
 - With `spawn_emit`, the process ended before the queue drained: call

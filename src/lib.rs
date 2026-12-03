@@ -111,16 +111,20 @@ pub use async_trait::async_trait;
 #[cfg(feature = "client")]
 pub use client::{
     ActiveRun, Client, ClientBuilder, DEFAULT_PRODUCER, DEFAULT_QUEUE_CAPACITY, FlushReport,
-    RetryPolicy, RunBuilder, Stats,
+    Prepared, RetryPolicy, RunBuilder, Skip, Stats,
 };
 #[cfg(feature = "client")]
+pub use config::ConfigSource;
+#[cfg(feature = "client")]
 pub use error::{Error, Result};
+#[cfg(feature = "client")]
+pub use secrecy::SecretString;
 #[cfg(feature = "kafka")]
 pub use transport::KafkaTransport;
 #[cfg(feature = "client")]
 pub use transport::{
-    CompositeTransport, ConsoleTransport, FileTransport, HttpTransport, HttpTransportBuilder,
-    Transport,
+    CompositeTransport, ConsoleTransport, Destination, FileTransport, HttpTransport,
+    HttpTransportBuilder, Transport,
 };
 
 #[cfg(feature = "server")]

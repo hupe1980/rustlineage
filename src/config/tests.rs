@@ -75,7 +75,7 @@ impl Env {
     }
 
     fn load(&self) -> Result<Loaded> {
-        from_vars(&self.vars, Some(self.work()))
+        from_vars(&self.vars, Lookup::Discover(Some(self.work())))
     }
 
     fn transport(&self) -> String {
@@ -147,7 +147,7 @@ fn a_missing_openlineage_config_file_is_an_error() {
         .error();
     assert_eq!(
         (origin.as_str(), key.as_str()),
-        ("OPENLINEAGE_CONFIG", "OPENLINEAGE_CONFIG")
+        ("OPENLINEAGE_CONFIG", "(file)")
     );
     assert!(message.contains("/nope/openlineage.yml"));
 }
@@ -460,4 +460,110 @@ fn a_bad_filter_regex_names_the_filter() {
     );
     let (_, key, _) = env.error();
     assert_eq!(key, "filters[0].regex");
+}
+
+impl Env {
+    fn load_explicit(&self, relative: &str) -> Result<Loaded> {
+        from_vars(
+            &self.vars,
+            Lookup::Explicit(&self.dir.path().join(relative)),
+        )
+    }
+}
+
+#[test]
+fn an_explicit_file_replaces_discovery_and_keeps_the_overlays() {
+    let env = Env::new()
+        .file(
+            "app/lineage.yml",
+            "transport:\n  type: http\n  url: https://app.example.com\n",
+        )
+        .file("work/openlineage.yml", "transport:\n  type: console\n")
+        .var("OPENLINEAGE_CONFIG", "/nope/ignored.yml")
+        .var("OPENLINEAGE__TRANSPORT__ENDPOINT", "custom/path");
+    let loaded = env.load_explicit("app/lineage.yml").unwrap();
+    assert_eq!(
+        loaded.transport.destination().to_string(),
+        "https://app.example.com/custom/path"
+    );
+    assert_eq!(
+        loaded.source,
+        ConfigSource::File(env.dir.path().join("app/lineage.yml"))
+    );
+}
+
+#[test]
+fn a_missing_explicit_file_fails_without_falling_back() {
+    let env = Env::new().file("work/openlineage.yml", "transport:\n  type: console\n");
+    let Err(Error::Config {
+        origin, message, ..
+    }) = env.load_explicit("app/missing.yml")
+    else {
+        panic!("expected a configuration error");
+    };
+    assert_eq!(origin, "Client::from_file");
+    assert!(message.contains("app/missing.yml"), "{message}");
+}
+
+#[test]
+fn disabled_wins_over_an_explicit_file() {
+    let env = Env::new()
+        .file("app/lineage.yml", HTTP_YAML)
+        .var("OPENLINEAGE_DISABLED", "true");
+    let loaded = env.load_explicit("app/lineage.yml").unwrap();
+    assert!(loaded.disabled);
+    assert_eq!(loaded.source, ConfigSource::Env);
+}
+
+#[test]
+fn every_source_is_reported() {
+    let url = Env::new().var("OPENLINEAGE_URL", "http://lineage.internal:5000");
+    let loaded = url.load().unwrap();
+    assert_eq!(loaded.source, ConfigSource::Env);
+    assert!(loaded.transport.destination().plaintext());
+
+    let variables = Env::new()
+        .var("OPENLINEAGE__TRANSPORT__TYPE", "http")
+        .var("OPENLINEAGE__TRANSPORT__URL", "https://lineage.example.com");
+    assert_eq!(variables.load().unwrap().source, ConfigSource::Env);
+
+    let nothing = Env::new().load().unwrap();
+    assert_eq!(nothing.source, ConfigSource::Default);
+    assert_eq!(nothing.transport.destination(), crate::Destination::Console);
+}
+
+#[test]
+fn the_announcement_is_the_destination() {
+    let env = Env::new().file(
+        "work/openlineage.yml",
+        "transport:\n  type: composite\n  transports:\n    a: { type: http, url: https://a.example.com }\n    b: { type: file, log_file_path: /tmp/l.jsonl }\n",
+    );
+    let (loaded, log) = logs(|| env.load().unwrap());
+    let destination = loaded.transport.destination().to_string();
+    assert_eq!(
+        destination,
+        "composite of https://a.example.com/api/v1/lineage, file /tmp/l.jsonl"
+    );
+    assert!(log.contains(&destination), "{log}");
+}
+
+#[cfg(feature = "kafka")]
+#[test]
+fn kafka_without_tls_is_plaintext_and_keeps_its_password_out() {
+    let yaml = |protocol: &str| {
+        format!(
+            "transport:\n  type: kafka\n  topic: lineage\n  config:\n    bootstrap.servers: kafka.internal:9092\n    security.protocol: {protocol}\n    sasl.username: u\n    sasl.password: s3cr3t\n"
+        )
+    };
+    let clear = Env::new().file("work/openlineage.yml", &yaml("SASL_PLAINTEXT"));
+    let destination = clear.load().unwrap().transport.destination();
+    assert!(destination.plaintext());
+    let shown = format!("{destination} {destination:?}");
+    assert!(
+        shown.contains("kafka.internal:9092") && !shown.contains("s3cr3t"),
+        "{shown}"
+    );
+
+    let tls = Env::new().file("work/openlineage.yml", &yaml("SASL_SSL"));
+    assert!(!tls.load().unwrap().transport.destination().plaintext());
 }

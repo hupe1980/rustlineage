@@ -25,6 +25,11 @@ Lineage is a side channel: it must never slow a job down without bound.
 | `max_delay` | 30 s | cap per wait, also for `Retry-After` |
 | `max_elapsed` | 60 s | cap for the whole emit |
 
+`client.prepare(event)` runs steps 1 and 2 without sending and returns
+`Prepared::Ready(event)` — the event exactly as it will be sent — or `Prepared::Skipped(reason)`
+(disabled, or which filter matched). Preparing a prepared event changes nothing, so an application
+can keep the copy it shows (a "last sent" endpoint) and send that same event.
+
 The run guard's `start`, `complete`, `fail` and `abort` use `emit` and return its error. `scope`
 logs and counts lineage failures — events the backend refused and events that failed validation —
 and returns only the body's own result.

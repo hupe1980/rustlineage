@@ -1,7 +1,7 @@
 //! File transport: JSON lines in one file, or one file per event.
 
 use crate::config;
-use crate::{Event, Result, Transport};
+use crate::{Destination, Event, Result, Transport};
 use serde::Deserialize;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
@@ -62,6 +62,12 @@ impl Transport for FileTransport {
         file.write_all(&line).await?;
         file.flush().await?;
         Ok(())
+    }
+
+    fn destination(&self) -> Destination {
+        Destination::File {
+            path: self.path.clone(),
+        }
     }
 }
 

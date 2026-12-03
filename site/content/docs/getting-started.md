@@ -21,7 +21,7 @@ rustlineage serve      # http://127.0.0.1:5000
 ```
 
 [Marquez](https://marquezproject.ai) listens on the same port and works the same way. Run without
-`OPENLINEAGE_URL` (and without an `openlineage.yml`) and the client prints events to stdout instead.
+`OPENLINEAGE_URL` (and without an `openlineage.yml`) and the client prints events to standard error instead.
 
 New to OpenLineage? [How OpenLineage works](@/docs/openlineage.md) explains runs, jobs, datasets
 and facets.

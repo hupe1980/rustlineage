@@ -40,19 +40,64 @@ pub(crate) struct Extras {
 #[derive(Debug)]
 pub(crate) enum Filter {
     Exact(String),
-    Pattern(regex_lite::Regex),
+    /// The pattern as written, and its anchored form.
+    Pattern(String, regex_lite::Regex),
 }
 
 impl Filter {
+    /// The rule as configured: `exact noisy_job`, `regex tmp_.*`.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::Exact(name) => format!("exact {name}"),
+            Self::Pattern(pattern, _) => format!("regex {pattern}"),
+        }
+    }
+
     pub(crate) fn matches(&self, job_name: &str) -> bool {
         match self {
             Self::Exact(name) => name == job_name,
-            Self::Pattern(regex) => regex.is_match(job_name),
+            Self::Pattern(_, regex) => regex.is_match(job_name),
+        }
+    }
+}
+
+/// Where a client's configuration came from, as [`Client::source`](crate::Client::source)
+/// reports it.
+///
+/// ```
+/// use rustlineage::{Client, ConfigSource};
+///
+/// # fn main() -> rustlineage::Result<()> {
+/// let client = Client::builder().build()?;
+/// assert_eq!(client.source(), &ConfigSource::Code);
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConfigSource {
+    /// An `openlineage.yml`, possibly overlaid by variables.
+    File(PathBuf),
+    /// `OPENLINEAGE_URL`, `OPENLINEAGE__…` variables or `OPENLINEAGE_DISABLED`.
+    Env,
+    /// [`Client::builder`](crate::Client::builder) or [`Client::disabled`](crate::Client::disabled).
+    Code,
+    /// Nothing was configured: the console.
+    Default,
+}
+
+impl std::fmt::Display for ConfigSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Env => f.write_str("environment variables"),
+            Self::Code => f.write_str("code"),
+            Self::Default => f.write_str("defaults"),
         }
     }
 }
 
 pub(crate) struct Loaded {
+    pub(crate) source: ConfigSource,
     pub(crate) transport: Arc<dyn Transport>,
     pub(crate) extras: Extras,
     pub(crate) disabled: bool,
@@ -63,11 +108,25 @@ pub(crate) struct Loaded {
 /// Load from the process environment.
 pub(crate) fn from_env() -> Result<Loaded> {
     let vars: BTreeMap<String, String> = std::env::vars().collect();
-    from_vars(&vars, std::env::current_dir().ok())
+    from_vars(&vars, Lookup::Discover(std::env::current_dir().ok()))
 }
 
-/// Load from `vars`, looking for `openlineage.yml` in `cwd` and `$HOME/.openlineage/`.
-pub(crate) fn from_vars(vars: &BTreeMap<String, String>, cwd: Option<PathBuf>) -> Result<Loaded> {
+/// Load `path` with the process environment's overlays.
+pub(crate) fn from_file(path: &Path) -> Result<Loaded> {
+    let vars: BTreeMap<String, String> = std::env::vars().collect();
+    from_vars(&vars, Lookup::Explicit(path))
+}
+
+/// How to find `openlineage.yml`.
+pub(crate) enum Lookup<'a> {
+    /// `OPENLINEAGE_CONFIG`, then this working directory, then `$HOME/.openlineage/`.
+    Discover(Option<PathBuf>),
+    /// This file and no other.
+    Explicit(&'a Path),
+}
+
+/// Load from `vars`, finding the file by `lookup`.
+pub(crate) fn from_vars(vars: &BTreeMap<String, String>, lookup: Lookup<'_>) -> Result<Loaded> {
     let var = |name: &str| {
         vars.get(name)
             .map(String::as_str)
@@ -76,6 +135,7 @@ pub(crate) fn from_vars(vars: &BTreeMap<String, String>, cwd: Option<PathBuf>) -
     if var("OPENLINEAGE_DISABLED").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
         tracing::info!("OpenLineage is disabled (OPENLINEAGE_DISABLED=true)");
         return Ok(Loaded {
+            source: ConfigSource::Env,
             transport: Arc::new(Disabled),
             extras: Extras::default(),
             disabled: true,
@@ -84,11 +144,14 @@ pub(crate) fn from_vars(vars: &BTreeMap<String, String>, cwd: Option<PathBuf>) -
         });
     }
 
-    let file = config_file(
-        var("OPENLINEAGE_CONFIG"),
-        cwd,
-        var("HOME").or(var("USERPROFILE")),
-    )?;
+    let file = match lookup {
+        Lookup::Explicit(path) => Some(explicit_file(path, "Client::from_file")?),
+        Lookup::Discover(cwd) => config_file(
+            var("OPENLINEAGE_CONFIG"),
+            cwd,
+            var("HOME").or(var("USERPROFILE")),
+        )?,
+    };
     let yaml = match &file {
         Some(path) => read_yaml(path)?,
         None => json!({}),
@@ -114,7 +177,7 @@ pub(crate) fn from_vars(vars: &BTreeMap<String, String>, cwd: Option<PathBuf>) -
         .pointer("/transport/type")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let (transport_value, origin) = match (typed, legacy) {
+    let (transport_value, origin, source) = match (typed, legacy) {
         (Some(kind), legacy) => {
             if let (true, Some(http)) = (kind == "composite", legacy)
                 && let Some(children) = config
@@ -124,17 +187,27 @@ pub(crate) fn from_vars(vars: &BTreeMap<String, String>, cwd: Option<PathBuf>) -
             {
                 children.insert("default_http".into(), http);
             }
-            (config["transport"].clone(), origin_of("transport"))
+            let source = match (&file, from_file("transport")) {
+                (Some(path), true) => ConfigSource::File(path.clone()),
+                _ => ConfigSource::Env,
+            };
+            (config["transport"].clone(), origin_of("transport"), source)
         }
-        (None, Some(http)) => (http, "OPENLINEAGE_URL".to_owned()),
+        (None, Some(http)) => (http, "OPENLINEAGE_URL".to_owned(), ConfigSource::Env),
         (None, None) => {
-            tracing::warn!("no OpenLineage transport configured; printing events to the console");
-            (json!({"type": "console"}), "defaults".to_owned())
+            tracing::warn!(
+                "no OpenLineage transport configured; printing events to the console (standard error)"
+            );
+            (
+                json!({"type": "console"}),
+                "defaults".to_owned(),
+                ConfigSource::Default,
+            )
         }
     };
 
     let built = build(&transport_value, &origin, "transport")?;
-    tracing::info!(source = %origin, destination = %describe(&transport_value), "OpenLineage client configured");
+    tracing::info!(source = %origin, destination = %built.transport.destination(), "OpenLineage client configured");
 
     let extras_origin = file
         .as_ref()
@@ -153,6 +226,7 @@ pub(crate) fn from_vars(vars: &BTreeMap<String, String>, cwd: Option<PathBuf>) -
         policy
     });
     Ok(Loaded {
+        source,
         transport: built.transport,
         extras,
         disabled: false,
@@ -167,21 +241,26 @@ fn config_file(
     home: Option<&str>,
 ) -> Result<Option<PathBuf>> {
     if let Some(path) = explicit {
-        let path = PathBuf::from(path);
-        if !path.is_file() {
-            return Err(Error::config(
-                "OPENLINEAGE_CONFIG",
-                "OPENLINEAGE_CONFIG",
-                format!("{} is not a readable file", path.display()),
-            ));
-        }
-        return Ok(Some(path));
+        return explicit_file(Path::new(path), "OPENLINEAGE_CONFIG").map(Some);
     }
     let candidates = [
         cwd.map(|d| d.join("openlineage.yml")),
         home.map(|h| Path::new(h).join(".openlineage").join("openlineage.yml")),
     ];
     Ok(candidates.into_iter().flatten().find(|p| p.is_file()))
+}
+
+/// `path` when it is a file; an error under `origin` otherwise, never a fallback.
+fn explicit_file(path: &Path, origin: &str) -> Result<PathBuf> {
+    if path.is_file() {
+        Ok(path.to_path_buf())
+    } else {
+        Err(Error::config(
+            origin,
+            "(file)",
+            format!("{} is not a readable file", path.display()),
+        ))
+    }
 }
 
 fn read_yaml(path: &Path) -> Result<Value> {
@@ -294,28 +373,6 @@ fn build(value: &Value, origin: &str, key: &str) -> Result<Built> {
     })
 }
 
-/// Where events go, without credentials, for the startup log line.
-fn describe(value: &Value) -> String {
-    let field = |k: &str| value.get(k).and_then(Value::as_str).unwrap_or_default();
-    match field("type") {
-        "http" | "async_http" => redact_url(field("url")),
-        "file" => field("log_file_path").to_owned(),
-        "kafka" => format!("kafka topic {}", field("topic")),
-        "composite" => match value.get("transports") {
-            Some(Value::Object(m)) => format!(
-                "composite of {}",
-                m.values().map(describe).collect::<Vec<_>>().join(", ")
-            ),
-            Some(Value::Array(a)) => format!(
-                "composite of {}",
-                a.iter().map(describe).collect::<Vec<_>>().join(", ")
-            ),
-            _ => "composite".into(),
-        },
-        other => other.to_owned(),
-    }
-}
-
 /// `url` without user info, query and fragment.
 pub(crate) fn redact_url(url: &str) -> String {
     match url::Url::parse(url) {
@@ -365,7 +422,7 @@ fn extras(config: &mut Value, origin: &str) -> Result<Extras> {
             (Some("regex"), _, Some(pattern)) => {
                 let regex = regex_lite::Regex::new(&format!("^(?:{pattern})"))
                     .map_err(|e| Error::config(origin, &format!("{key}.regex"), e.to_string()))?;
-                filters.push(Filter::Pattern(regex));
+                filters.push(Filter::Pattern(pattern.to_owned(), regex));
             }
             _ => {
                 tracing::warn!(filter = %key, "ignoring a filter that is neither {{type: exact, match}} nor {{type: regex, regex}}")

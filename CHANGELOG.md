@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Breaking
+
+- The console transport writes to standard error, like the Python and Java clients; a program's
+  standard output stays its own. For stdout, use `file` with `log_file_path: /dev/stdout`.
+- Credential parameters (`api_key`, `jwt`, `oauth2`'s secret, `header` values, Kafka properties)
+  take `impl Into<SecretString>`; strings still work.
+
+### Added
+
+- `Client::prepare`: the event exactly as it will be sent, or why it will not be
+  (`Prepared`, `Skip`).
+- `Client::destination` and `Client::source`: where events go and where the configuration came
+  from, as values; `Destination::plaintext` for startup checks. Custom transports report their
+  type name, or override `Transport::destination`.
+- `Client::from_file`: configuration from a path the application names, with the usual overlays.
+- `SecretString` is re-exported.
+
+### Fixed
+
 - `JsonlStore::open` (and `serve --store`) creates missing parent directories.
 
 ## 0.1.2 — 2026-12-03

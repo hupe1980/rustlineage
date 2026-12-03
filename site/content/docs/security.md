@@ -10,6 +10,9 @@ API keys, client secrets, tokens, custom header values and Kafka properties are 
 they never appear in `Debug` output, error messages or log lines. Backend responses kept in errors
 have the configured secrets masked. URLs are logged without user info, query or fragment.
 
+Every credential parameter takes a `SecretString` (re-exported from `secrecy`) as well as a
+string, so a secret from your own vault never has to become a plain `String`.
+
 Keep secrets out of `openlineage.yml`: a variable such as `OPENLINEAGE__TRANSPORT__AUTH__APIKEY`
 completes the file.
 
@@ -17,7 +20,9 @@ completes the file.
 
 - TLS certificates are always verified; `verify: false` is refused. Trust a private CA with
   `sslContext.caCertPath`, present a client certificate with `clientCertPath` + `clientKeyPath`.
-- Credentials sent over plain `http://` to anything but loopback log a warning.
+- Credentials sent over plain `http://` to anything but loopback log a warning. To refuse
+  instead, check `client.destination().plaintext()` at startup; it covers composite children and
+  Kafka without TLS.
 - Redirects are not followed: a redirected POST would silently lose the event and could carry
   credentials elsewhere. The 3xx is reported as an error.
 

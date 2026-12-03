@@ -1,7 +1,7 @@
 //! Composite transport: several destinations at once.
 
 use crate::config;
-use crate::{Error, Event, Result, Transport};
+use crate::{Destination, Error, Event, Result, Transport};
 use std::sync::Arc;
 
 /// Sends each event to several transports in order. Succeeds when at least one accepted it;
@@ -87,6 +87,10 @@ impl Transport for CompositeTransport {
         } else {
             Err(Error::Composite(errors))
         }
+    }
+
+    fn destination(&self) -> Destination {
+        Destination::Composite(self.children.iter().map(|(_, t)| t.destination()).collect())
     }
 }
 
