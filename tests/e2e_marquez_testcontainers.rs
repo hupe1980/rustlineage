@@ -14,9 +14,10 @@ const POSTGRES_IMAGE: &str = "postgres";
 const POSTGRES_TAG: &str = "14";
 const MARQUEZ_IMAGE: &str = "marquezproject/marquez";
 const MARQUEZ_TAG: &str = "0.51.1";
+// Marquez's own defaults: the image connects as marquez/marquez whatever it is told.
 const POSTGRES_DB: &str = "marquez";
-const POSTGRES_USER: &str = "postgres";
-const POSTGRES_PASSWORD: &str = "password";
+const POSTGRES_USER: &str = "marquez";
+const POSTGRES_PASSWORD: &str = "marquez";
 const API_PORT: u16 = 5000;
 const ADMIN_PORT: u16 = 5001;
 
@@ -26,9 +27,11 @@ async fn emits_start_and_complete_into_real_marquez_backend()
 -> Result<(), Box<dyn std::error::Error>> {
     let postgres = GenericImage::new(POSTGRES_IMAGE, POSTGRES_TAG)
         .with_exposed_port(5432.tcp())
-        .with_wait_for(WaitFor::message_on_stdout(
+        // The postgres image logs to stderr.
+        .with_wait_for(WaitFor::message_on_stderr(
             "database system is ready to accept connections",
         ))
+        .with_startup_timeout(Duration::from_secs(120))
         .with_env_var("POSTGRES_DB", POSTGRES_DB)
         .with_env_var("POSTGRES_USER", POSTGRES_USER)
         .with_env_var("POSTGRES_PASSWORD", POSTGRES_PASSWORD)
@@ -50,6 +53,7 @@ async fn emits_start_and_complete_into_real_marquez_backend()
         .with_env_var("POSTGRES_USER", POSTGRES_USER)
         .with_env_var("POSTGRES_PASSWORD", POSTGRES_PASSWORD)
         .with_env_var("SEARCH_ENABLED", "false")
+        .with_startup_timeout(Duration::from_secs(120))
         .start()
         .await?;
 
@@ -83,12 +87,17 @@ async fn wait_for_health(url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(120);
 
     loop {
-        match client.get(url).send().await {
+        let outcome = client.get(url).send().await;
+        match outcome {
             Ok(response) if response.status().is_success() => return Ok(()),
-            Ok(response) if Instant::now() >= deadline => {
-                return Err(format!("healthcheck at {url} returned {}", response.status()).into());
+            _ if Instant::now() >= deadline => {
+                let why = match outcome {
+                    Ok(response) => response.status().to_string(),
+                    Err(error) => error.to_string(),
+                };
+                return Err(format!("healthcheck at {url} failed: {why}").into());
             }
-            Ok(_) | Err(_) => sleep(Duration::from_secs(2)).await,
+            _ => sleep(Duration::from_secs(2)).await,
         }
     }
 }
