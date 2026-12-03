@@ -1,0 +1,29 @@
+import { defineConfig } from "vitest/config";
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+
+// Flat names carrying a content hash: the server embeds dist/ as it is and serves a file by its exact
+// name or nothing, and a new build's files have new names, so a browser holding an old one can never mix
+// it into a new console. index.html is the only unhashed file. Relative base: the console works under
+// whatever prefix the router is mounted at.
+const server = process.env.OPENLINEAGE_URL ?? "http://127.0.0.1:5000";
+
+export default defineConfig({
+  plugins: [svelte()],
+  base: "./",
+  build: {
+    outDir: "dist",
+    assetsDir: "",
+    emptyOutDir: true,
+    sourcemap: false,
+    cssCodeSplit: false,
+    target: ["safari17", "chrome120", "firefox128"],
+    cssTarget: ["safari17", "chrome120", "firefox128"],
+    rollupOptions: {
+      output: { entryFileNames: "app-[hash].js", chunkFileNames: "[name]-[hash].js", assetFileNames: "[name]-[hash][extname]" },
+    },
+  },
+  // `npm run dev`: the API comes from a running `rustlineage serve` (`--demo` for data).
+  server: { proxy: { "/api": server } },
+  test: { environment: "happy-dom", css: { include: [/tokens\.css/] } },
+  resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
+});

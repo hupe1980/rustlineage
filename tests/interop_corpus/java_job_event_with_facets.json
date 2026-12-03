@@ -1,0 +1,37 @@
+{
+  "eventTime": "2026-05-31T13:00:00Z",
+  "job": {
+    "namespace": "spark://analytics-prod",
+    "name": "daily_etl.design",
+    "facets": {
+      "documentation": {
+        "_producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+        "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/DocumentationJobFacet.json",
+        "description": "Design-time metadata for the ETL job"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "namespace": "postgres://warehouse.internal:5432",
+      "name": "analytics.public.orders",
+      "facets": {}
+    }
+  ],
+  "outputs": [
+    {
+      "namespace": "s3://warehouse-curated",
+      "name": "orders/daily.parquet",
+      "facets": {}
+    }
+  ],
+  "producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+  "schemaURL": "https://openlineage.io/spec/1-0-5/OpenLineage.json#/definitions/JobEvent",
+  "facets": {
+    "custom_extension": {
+      "_producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+      "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/BaseFacet.json",
+      "version": "1"
+    }
+  }
+}

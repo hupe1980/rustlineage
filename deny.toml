@@ -1,0 +1,34 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = [
+  # Dev-only: testcontainers 0.28 (latest) still depends on it; Docker e2e tests only.
+  { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar via testcontainers, dev-dependency only" },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[licenses]
+version = 2
+allow = [
+  "Apache-2.0",
+  "MIT",
+  "MIT-0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "CDLA-Permissive-2.0",
+  "Unicode-3.0",
+  "Zlib"
+]
+confidence-threshold = 0.9

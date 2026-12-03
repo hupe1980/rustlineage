@@ -1,0 +1,240 @@
+name: Release
+
+# Everything a version ships, from one `v*` tag:
+#
+#     verify + console -> binaries -> crates.io -> GitHub release -> Homebrew tap -> brew install
+#
+# The order is by increasing irreversibility. Binaries and a GitHub release can be deleted; a
+# crates.io version cannot (a yank still burns the number), so it goes after everything that can
+# still fail. The GitHub release is the announcement and comes after the crate; the tap points at
+# the release's archives, so it comes last.
+#
+# `workflow_dispatch` is a rehearsal: it verifies and builds everything and publishes nothing.
+#
+# Binaries: static musl for Linux (x86_64, arm64) and arm64 macOS, each built on a runner of its
+# own architecture. Everyone else has `cargo install rustlineage --features cli`.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ci.yml runs on branches and pull requests, not tags: without this, a tag on an untested commit
+  # would publish it.
+  verify:
+    name: Verify the tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: The tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          crate="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          test "${GITHUB_REF_NAME#v}" = "$crate" || { echo "tag $GITHUB_REF_NAME, Cargo.toml $crate"; exit 1; }
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --all-features --locked
+
+  console:
+    name: Console
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-fund
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+
+  binaries:
+    name: ${{ matrix.target }}
+    needs: [verify, console]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      # aws-lc and ring are compiled from C here, so a musl target needs the musl toolchain even on
+      # a runner of the same architecture; the arm64 images lack cmake.
+      - name: Install the musl toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools musl-dev cmake pkg-config
+      # A release ships the console: without ui/dist the build fails instead of serving a placeholder.
+      - run: cargo build --release --locked --features cli --target ${{ matrix.target }}
+        env:
+          RUSTLINEAGE_REQUIRE_UI: "1"
+      - name: Smoke test
+        run: |
+          bin="target/${{ matrix.target }}/release/rustlineage"
+          "$bin" --version
+          "$bin" serve --demo --addr 127.0.0.1:5099 & pid=$!
+          for _ in {1..50}; do curl -sf http://127.0.0.1:5099/healthz >/dev/null && break; sleep 0.1; done
+          curl -sf http://127.0.0.1:5099/ui/ | grep -q '<script'   # the console, not the placeholder
+          kill "$pid"
+      - name: Package
+        shell: bash
+        run: |
+          name="rustlineage-${{ github.ref_name }}-${{ matrix.target }}"
+          mkdir "$name"
+          cp "target/${{ matrix.target }}/release/rustlineage" README.md CHANGELOG.md LICENSE-APACHE LICENSE-MIT "$name/"
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustlineage-${{ matrix.target }}
+          path: |
+            *.tar.gz
+            *.tar.gz.sha256
+
+  crates-io:
+    name: Publish to crates.io
+    needs: [binaries]
+    if: github.event_name != 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    # Trusted publishing: crates.io trusts this workflow in the `crates-io` environment and hands
+    # out a short-lived token for the OIDC identity GitHub gives the job. No stored secret.
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # A re-run after a later job failed finds the version already published: skip, do not fail.
+      - name: Already on crates.io?
+        id: published
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -A 'rustlineage-release' \
+            "https://crates.io/api/v1/crates/rustlineage/$version")
+          echo "done=$([ "$code" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.published.outputs.done != 'true'
+        id: auth
+      - if: steps.published.outputs.done != 'true'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          RUSTLINEAGE_REQUIRE_UI: "1"
+
+  github-release:
+    name: GitHub release
+    needs: [crates-io]
+    if: github.event_name != 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Only the archives: an unfiltered download also takes ui-dist and any build records.
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: rustlineage-*
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.tar.gz.sha256
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # Formula/rustlineage.rb in hupe1980/homebrew-tap. The `release` environment holds
+  # HOMEBREW_APP_ID and HOMEBREW_APP_PRIVATE_KEY: a GitHub App installed on the tap only, with
+  # contents: write. Actions are pinned by commit because this job holds that token. Pre-releases
+  # (`v1.0.0-rc.1`) are not tapped.
+  tap:
+    name: Homebrew tap
+    needs: [github-release]
+    if: github.event_name != 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    environment: homebrew
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rustlineage-*
+          path: artifacts
+          merge-multiple: true
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-token
+        with:
+          app-id: ${{ secrets.HOMEBREW_APP_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: hupe1980
+          repositories: homebrew-tap
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hupe1980/homebrew-tap
+          token: ${{ steps.app-token.outputs.token }}
+          path: tap
+          persist-credentials: true
+      - name: Update the formula
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p tap/Formula
+          cat artifacts/*.tar.gz.sha256 > checksums.txt
+          packaging/homebrew/formula.sh "$version" checksums.txt > tap/Formula/rustlineage.rb
+          cd tap
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "rustlineage release"
+            git config user.email "rustlineage-release@users.noreply.github.com"
+            git add Formula/rustlineage.rb
+            git commit -m "rustlineage $version"
+            git push
+          fi
+
+  # The published formula installs, passes its own test, and is the version just tagged.
+  brew:
+    name: Homebrew install
+    needs: [tap]
+    runs-on: macos-latest
+    steps:
+      - run: |
+          brew install hupe1980/tap/rustlineage
+          brew test rustlineage
+          [ "$(rustlineage --version)" = "rustlineage ${GITHUB_REF_NAME#v}" ]

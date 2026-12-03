@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+
+{% block body_class %}page-home{% endblock body_class %}
+
+{% block content %}
+<main id="content">
+
+<section class="hero">
+  <div class="hero__inner">
+    <p class="hero__eyebrow">OpenLineage 1.55 · Rust · Apache-2.0 OR MIT</p>
+    <h1 class="hero__title">Lineage for Rust.<br><span class="grad">Report it, test it, see it.</span></h1>
+    <p class="hero__lede">
+      A typed OpenLineage model that keeps everything it does not understand, a client that reads
+      the same configuration as the Python and Java clients and never lets lineage break the job,
+      and a lineage server with a console — one command, or a router inside your own service.
+    </p>
+    <div class="hero__actions">
+      <a class="btn btn--primary" href="{{ get_url(path='@/docs/getting-started.md') }}">Get started</a>
+      <a class="btn" href="{{ config.extra.repo }}" rel="noopener">View on GitHub</a>
+    </div>
+  </div>
+  <div class="hero__shot">
+    <figure class="shot">
+      <a href="{{ get_url(path='screenshots/job.webp', trailing_slash=false) }}" aria-label="Open the full-size screenshot: The console on a job whose latest run failed: its lineage graph with the failed run marked, and beside it the job's documentation, source, datasets, the last week of runs and its SQL">
+        <picture>
+          <source srcset="{{ get_url(path='screenshots/job-dark.webp', trailing_slash=false) }}" media="(prefers-color-scheme: dark)">
+          <img src="{{ get_url(path='screenshots/job.webp', trailing_slash=false) }}" alt="The console on a job whose latest run failed: its lineage graph with the failed run marked, and beside it the job's documentation, source, datasets, the last week of runs and its SQL" width="2880" height="1800" fetchpriority="high" decoding="async">
+        </picture>
+      </a>
+      <figcaption>A job in the console: where its data comes from and goes, how its runs went, and the SQL it ran.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="strip" aria-label="At a glance">
+  <div class="strip__inner">
+    <div class="stat"><span class="stat__n">40 / 40</span><span class="stat__l">core facets typed, checked against the official schemas</span></div>
+    <div class="stat"><span class="stat__n">0</span><span class="stat__l">unknown fields lost round-tripping Python and Java events</span></div>
+    <div class="stat"><span class="stat__n">1</span><span class="stat__l">command to a lineage server with a console</span></div>
+    <div class="stat"><span class="stat__n">60 s</span><span class="stat__l">longest any emit can take, by default</span></div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <h2 class="section__title">Lineage, the open standard way</h2>
+    <p class="section__lede">
+      <a href="https://openlineage.io" rel="noopener">OpenLineage</a> is the open standard for
+      reporting what pipelines do: each run says which job ran, what it read and what it wrote.
+      Airflow, Spark, dbt and Flink already speak it. Put the reports together and you can answer
+      where a table comes from, what breaks when a job fails, and which column feeds which.
+      This crate brings the standard to Rust — and gives you somewhere to send it.
+    </p>
+    <a class="pillar__link" href="{{ get_url(path='@/docs/openlineage.md') }}">How OpenLineage works →</a>
+  </div>
+</section>
+
+<section class="section section--alt">
+  <div class="wrap">
+    <h2 class="section__title">Report a run with <code>scope</code></h2>
+    <p class="section__lede">
+      <code>scope</code> sends START, runs your code, then COMPLETE — or FAIL with the error. Your
+      result comes back untouched; a backend that is slow or down is logged and counted, never turned
+      into your job's error.
+    </p>
+<pre class="code-showcase"><code class="language-rust">let client = rustlineage::Client::from_env()?; // openlineage.yml or OPENLINEAGE_*, like every client
+
+let rows = client
+    .run("analytics", "daily_sales")
+    .input(Dataset::postgres("db:5432", "shop.public.orders"))
+    .output(Dataset::s3("lake", "marts/daily_sales"))
+    .scope(async |run| load().await)
+    .await?;</code></pre>
+    <div class="pillars">
+      <article class="pillar">
+        <h3>Spec-exact, never lossy</h3>
+        <p>Every core facet of OpenLineage 1.55 is a type. Members and facets it does not know survive a read and a write unchanged, and validation names every problem with its JSON path.</p>
+        <a class="pillar__link" href="https://docs.rs/rustlineage" rel="noopener">The model on docs.rs →</a>
+      </article>
+      <article class="pillar">
+        <h3>Drop-in configuration</h3>
+        <p><code>openlineage.yml</code> and <code>OPENLINEAGE_*</code> mean what they mean for the Python and Java clients: HTTP with API key, JWT or OAuth2, Kafka, files, the console.</p>
+        <a class="pillar__link" href="{{ get_url(path='@/docs/configuration.md') }}">Configuration →</a>
+      </article>
+      <article class="pillar">
+        <h3>Lineage you can assert on</h3>
+        <p>A recording client checks every event against the bundled official schemas in plain <code>cargo test</code> — no backend, no network.</p>
+        <a class="pillar__link" href="{{ get_url(path='@/docs/testing.md') }}">Testing →</a>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <h2 class="section__title">A lineage server in one command</h2>
+    <p class="section__lede">
+      <code>rustlineage serve</code> takes events from any OpenLineage producer — Airflow, Spark, dbt,
+      the Python and Java clients — on the same endpoint as Marquez, keeps them in memory or, with
+      <code>--store</code>, in a file of plain OpenLineage JSON lines, and answers lineage graphs down to columns. The console shows them as
+      they arrive.
+    </p>
+    <figure class="shot">
+      <a href="{{ get_url(path='screenshots/columns.webp', trailing_slash=false) }}" aria-label="Open the full-size screenshot: Column lineage of a revenue mart: each of its columns traced back through staging to the raw tables, with the schema and the columns each one comes from beside the graph">
+        <picture>
+          <source srcset="{{ get_url(path='screenshots/columns-dark.webp', trailing_slash=false) }}" media="(prefers-color-scheme: dark)">
+          <img src="{{ get_url(path='screenshots/columns.webp', trailing_slash=false) }}" alt="Column lineage of a revenue mart: each of its columns traced back through staging to the raw tables, with the schema and the columns each one comes from beside the graph" width="2880" height="1800" loading="lazy" decoding="async">
+        </picture>
+      </a>
+      <figcaption>Column lineage: every column of a mart traced back to the raw tables it comes from.</figcaption>
+    </figure>
+    <div class="pillars">
+      <article class="pillar">
+        <h3>Marquez-compatible ingest</h3>
+        <p><code>POST /api/v1/lineage</code>, plain or gzip. Point <code>OPENLINEAGE_URL</code> at it and producers send unchanged.</p>
+        <a class="pillar__link" href="{{ get_url(path='@/docs/server.md') }}">The server →</a>
+      </article>
+      <article class="pillar">
+        <h3>A console that explains a failure</h3>
+        <p>The graph around any job or dataset, runs with their errors and stack traces, schemas, SQL and every raw event — live, keyboard-first, light and dark.</p>
+        <a class="pillar__link" href="{{ get_url(path='@/docs/console.md') }}">The console →</a>
+      </article>
+      <article class="pillar">
+        <h3>Or a router in your service</h3>
+        <p>Open a store, mount <code>lineage.router()</code> next to your own routes, or query lineage from Rust. The console comes along under any prefix.</p>
+        <a class="pillar__link" href="{{ get_url(path='@/docs/server.md#embed-it') }}">Embedding →</a>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section section--alt">
+  <div class="wrap">
+    <h2 class="section__title">Pick your shape</h2>
+    <div class="shapes">
+      <article class="shape">
+        <h3>Report from a job</h3>
+<pre><code class="language-bash">cargo add rustlineage
+cargo add tokio --features macros,rt-multi-thread</code></pre>
+      </article>
+      <article class="shape">
+        <h3>See it now, on demo data</h3>
+<pre><code class="language-bash">brew install hupe1980/tap/rustlineage
+rustlineage serve --demo
+open http://127.0.0.1:5000/</code></pre>
+      </article>
+      <article class="shape">
+        <h3>Collect from anything</h3>
+<pre><code class="language-bash">rustlineage serve --store lineage.jsonl
+export OPENLINEAGE_URL=http://127.0.0.1:5000</code></pre>
+      </article>
+      <article class="shape">
+        <h3>Check events in CI</h3>
+<pre><code class="language-bash">rustlineage check events.jsonl
+# exit 1, with every problem and its JSON path</code></pre>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <h2 class="section__title">Questions</h2>
+    <div class="faq">
+      <details class="faq__item">
+        <summary>Does it work with Marquez, DataHub or other OpenLineage backends?</summary>
+        <p>Yes. The client sends standard OpenLineage events over HTTP, Kafka or files, configured like the Python and Java clients, so any backend that accepts OpenLineage receives them. The built-in server accepts the same ingest API as Marquez.</p>
+      </details>
+      <details class="faq__item">
+        <summary>Can lineage reporting slow down or fail my job?</summary>
+        <p>No. Every emit ends within its retry deadline, the background queue drops and counts events instead of blocking when it is full, and a backend error is logged and counted — never returned as your job's error.</p>
+      </details>
+      <details class="faq__item">
+        <summary>Do I need the server to use the client?</summary>
+        <p>No. The client works with any OpenLineage backend, and the server works with any OpenLineage producer. Use either part alone, or both together.</p>
+      </details>
+      <details class="faq__item">
+        <summary>Can I run the server inside my own service?</summary>
+        <p>Yes. With the server feature, Lineage::router() is an axum router you mount next to your own routes, under any prefix; the console comes along. You can also query lineage directly from Rust.</p>
+      </details>
+      <details class="faq__item">
+        <summary>Which version of OpenLineage does it implement?</summary>
+        <p>OpenLineage 1.55.0, event schema 2-0-2, with all core facets typed and checked against the official JSON schemas. Unknown fields and custom facets are kept unchanged.</p>
+      </details>
+      <details class="faq__item">
+        <summary>How do I test the lineage my code emits?</summary>
+        <p>The testing feature gives you a recording client: run your code against it and assert on runs, inputs and outputs in plain cargo test, with every event checked against the bundled official schemas.</p>
+      </details>
+    </div>
+  </div>
+</section>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Does it work with Marquez, DataHub or other OpenLineage backends?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. The client sends standard OpenLineage events over HTTP, Kafka or files, configured like the Python and Java clients, so any backend that accepts OpenLineage receives them. The built-in server accepts the same ingest API as Marquez."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can lineage reporting slow down or fail my job?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. Every emit ends within its retry deadline, the background queue drops and counts events instead of blocking when it is full, and a backend error is logged and counted \u2014 never returned as your job's error."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Do I need the server to use the client?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. The client works with any OpenLineage backend, and the server works with any OpenLineage producer. Use either part alone, or both together."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I run the server inside my own service?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. With the server feature, Lineage::router() is an axum router you mount next to your own routes, under any prefix; the console comes along. You can also query lineage directly from Rust."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Which version of OpenLineage does it implement?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "OpenLineage 1.55.0, event schema 2-0-2, with all core facets typed and checked against the official JSON schemas. Unknown fields and custom facets are kept unchanged."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do I test the lineage my code emits?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "The testing feature gives you a recording client: run your code against it and assert on runs, inputs and outputs in plain cargo test, with every event checked against the bundled official schemas."
+   }
+  }
+ ]
+}
+</script>
+
+<section class="cta">
+  <div class="wrap cta__inner">
+    <h2>Start with one run</h2>
+    <p>Five minutes from <code>cargo add</code> to your first run in the console.</p>
+    <div class="hero__actions">
+      <a class="btn btn--primary" href="{{ get_url(path='@/docs/getting-started.md') }}">Read the guide</a>
+      <a class="btn" href="{{ get_url(path='@/docs/_index.md') }}">Browse the docs</a>
+    </div>
+  </div>
+</section>
+
+</main>
+{% endblock content %}

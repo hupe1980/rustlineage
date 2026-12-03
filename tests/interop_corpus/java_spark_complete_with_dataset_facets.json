@@ -1,0 +1,60 @@
+{
+  "eventType": "COMPLETE",
+  "eventTime": "2025-10-24T15:12:00.001Z",
+  "run": {
+    "runId": "a8e64587-fc8e-4df6-ae3a-5df95c90b0f7",
+    "facets": {}
+  },
+  "job": {
+    "namespace": "spark://analytics-prod",
+    "name": "daily_etl.load",
+    "facets": {
+      "jobType": {
+        "_producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+        "_schemaURL": "https://openlineage.io/spec/facets/2-0-2/JobTypeJobFacet.json",
+        "processingType": "BATCH",
+        "integration": "spark",
+        "jobType": "spark_sql_job"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "namespace": "inmemory://",
+      "name": "daily_etl.transform_output",
+      "facets": {
+        "datasetType": {
+          "_producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/DatasetTypeDatasetFacet.json",
+          "datasetType": "JOB_OUTPUT",
+          "subType": "TEMPORARY"
+        }
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "namespace": "s3://analytics-prod",
+      "name": "curated/orders_daily",
+      "facets": {
+        "schema": {
+          "_producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-1-1/SchemaDatasetFacet.json",
+          "fields": [
+            {
+              "name": "order_id",
+              "type": "string"
+            },
+            {
+              "name": "order_total",
+              "type": "decimal"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+  "schemaURL": "https://openlineage.io/spec/1-0-5/OpenLineage.json#/definitions/RunEvent",
+  "facets": {}
+}

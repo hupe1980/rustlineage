@@ -1,0 +1,25 @@
+{
+  "name": "rustlineage-console",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "description": "The OpenLineage console: built to flat files the server embeds at compile time. Nothing is fetched from another origin.",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run",
+    "shots": "node scripts/shots.mjs"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "axe-core": "4.14.1",
+    "happy-dom": "21.0.4",
+    "puppeteer-core": "26.0.0",
+    "svelte": "5.60.0",
+    "svelte-check": "4.7.9",
+    "typescript": "6.0.3",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}

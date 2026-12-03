@@ -1,0 +1,39 @@
+[package]
+name = "rustlineage-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+
+[dependencies.rustlineage]
+path = ".."
+default-features = false
+features = ["server"]
+
+[[bin]]
+name = "lineage_event_json"
+path = "fuzz_targets/lineage_event_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lineage_event_validation"
+path = "fuzz_targets/lineage_event_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_ingest"
+path = "fuzz_targets/server_ingest.rs"
+test = false
+doc = false
+bench = false

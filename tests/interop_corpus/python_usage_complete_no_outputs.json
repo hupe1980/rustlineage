@@ -1,0 +1,18 @@
+{
+  "eventType": "COMPLETE",
+  "eventTime": "2026-05-31T12:07:00Z",
+  "run": {
+    "runId": "018f4f8a-7d9a-7b0a-9a93-3f9f07a9b3e2",
+    "facets": {}
+  },
+  "job": {
+    "namespace": "python_client",
+    "name": "user_trends.create_user_counts",
+    "facets": {}
+  },
+  "inputs": [],
+  "outputs": [],
+  "producer": "https://github.com/openlineage-user",
+  "schemaURL": "https://openlineage.io/spec/1-0-5/OpenLineage.json#/definitions/RunEvent",
+  "facets": {}
+}

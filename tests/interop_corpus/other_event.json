@@ -1,0 +1,24 @@
+{
+  "eventType": "OTHER",
+  "eventTime": "2026-05-31T12:02:00Z",
+  "run": {
+    "runId": "018f4f8a-7d9a-7b0a-9a93-3f9f07a9b3e2",
+    "facets": {}
+  },
+  "job": {
+    "namespace": "python_client",
+    "name": "user_trends.create_user_counts",
+    "facets": {}
+  },
+  "inputs": [],
+  "outputs": [],
+  "producer": "https://github.com/openlineage-user",
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+  "facets": {
+    "custom_annotation": {
+      "_producer": "https://github.com/openlineage-user",
+      "_schemaURL": "https://example.com/custom-annotation-facet.json",
+      "note": "intermediate checkpoint recorded for observability"
+    }
+  }
+}
