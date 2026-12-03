@@ -1,6 +1,6 @@
 [package]
 name = "rustlineage"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "OpenLineage for Rust: the lineage model, an async client, an embeddable lineage server with a web console, and a CLI"
 homepage = "https://hupe1980.github.io/rustlineage"
