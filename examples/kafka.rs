@@ -23,7 +23,9 @@ async fn main() -> rustlineage::Result<()> {
     let brokers = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "localhost:9092".into());
-    let kafka = KafkaTransport::new(brokers, "openlineage.events").property("acks", "all");
+    let kafka = KafkaTransport::builder(brokers, "openlineage.events")
+        .property("acks", "all")
+        .build()?;
     let client = Client::builder().transport(kafka).build()?;
 
     client

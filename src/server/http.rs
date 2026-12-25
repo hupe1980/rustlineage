@@ -1,13 +1,13 @@
 //! The HTTP face of [`Lineage`]: Marquez-compatible ingest, the read API, the live stream.
 
-use super::{Error, GraphQuery, Ingested, Lineage, Page, StoredEvent};
+use super::{BatchStatus, Error, GraphQuery, Ingested, Lineage, Page, StoredEvent};
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::Stream;
 use serde::Deserialize;
@@ -27,6 +27,7 @@ impl Lineage {
     /// | Route | |
     /// |---|---|
     /// | `POST /api/v1/lineage` | ingest one event (JSON, plain or gzip): 201, 200 for a duplicate |
+    /// | `POST /api/v1/lineage/batch` | ingest a JSON array of events: 200 with a report, 400 when none was accepted |
     /// | `GET /api/v1/lineage?type=&namespace=&name=` | the lineage graph (`depth`, `direction`, `columns`) |
     /// | `GET /api/v1/namespaces` | namespaces with counts |
     /// | `GET /api/v1/namespaces/{ns}/jobs[/{name}]` | jobs, paged (`offset`, `limit`) |
@@ -52,6 +53,7 @@ impl Lineage {
         let router = router.merge(super::ui::routes());
         router
             .route("/api/v1/lineage", get(graph).post(ingest))
+            .route("/api/v1/lineage/batch", post(ingest_batch))
             .route("/api/v1/namespaces", get(namespaces))
             .route("/api/v1/namespaces/{namespace}/jobs", get(jobs))
             .route("/api/v1/namespaces/{namespace}/jobs/{name}", get(job))
@@ -107,7 +109,11 @@ impl From<PathRejection> for Error {
 }
 
 async fn ingest(State(lineage): State<Lineage>, headers: HeaderMap, body: Body) -> Response {
-    match ingest_body(&lineage, &headers, body).await {
+    let ingested = match read_body(&lineage, &headers, body).await {
+        Ok(json) => lineage.ingest_json(&json).await,
+        Err(error) => Err(error),
+    };
+    match ingested {
         Ok(Ingested::Stored(seq)) => {
             (StatusCode::CREATED, Json(json!({ "seq": seq }))).into_response()
         }
@@ -118,11 +124,22 @@ async fn ingest(State(lineage): State<Lineage>, headers: HeaderMap, body: Body) 
     }
 }
 
-async fn ingest_body(
-    lineage: &Lineage,
-    headers: &HeaderMap,
+async fn ingest_batch(
+    State(lineage): State<Lineage>,
+    headers: HeaderMap,
     body: Body,
-) -> Result<Ingested, Error> {
+) -> Result<Response, Error> {
+    let json = read_body(&lineage, &headers, body).await?;
+    let report = lineage.ingest_batch(&json).await?;
+    let status = match report.status {
+        BatchStatus::Failure => StatusCode::BAD_REQUEST,
+        _ => StatusCode::OK,
+    };
+    Ok((status, Json(report)).into_response())
+}
+
+/// The request's JSON, decompressed, within the body limit.
+async fn read_body(lineage: &Lineage, headers: &HeaderMap, body: Body) -> Result<Bytes, Error> {
     let limit = lineage.limits().max_body;
     let too_large = || Error::TooLarge(format!("the body is over the {limit} byte limit"));
     let text = |name| {
@@ -142,11 +159,11 @@ async fn ingest_body(
     let bytes = axum::body::to_bytes(body, limit)
         .await
         .map_err(|_| too_large())?;
-    let bytes = match text(header::CONTENT_ENCODING)
+    match text(header::CONTENT_ENCODING)
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        None | Some("identity") => bytes,
+        None | Some("identity") => Ok(bytes),
         Some("gzip") => {
             let mut out = Vec::new();
             flate2::read::GzDecoder::new(&bytes[..])
@@ -156,15 +173,12 @@ async fn ingest_body(
             if out.len() > limit {
                 return Err(too_large());
             }
-            Bytes::from(out)
+            Ok(Bytes::from(out))
         }
-        Some(other) => {
-            return Err(Error::Unsupported(format!(
-                "unsupported content encoding {other:?}"
-            )));
-        }
-    };
-    lineage.ingest_json(&bytes).await
+        Some(other) => Err(Error::Unsupported(format!(
+            "unsupported content encoding {other:?}"
+        ))),
+    }
 }
 
 async fn graph(
@@ -302,6 +316,8 @@ async fn stream(
         .or(query.after);
     // Subscribe before reading the backlog, so nothing falls in between; overlap is skipped by seq.
     let live = lineage.subscribe();
+    // Past the end of what is known, the server has started over since: so does the follower.
+    let resume = resume.map(|after| if after > lineage.newest() { 0 } else { after });
     let backlog = resume.map_or_else(VecDeque::new, |after| {
         lineage.recent(after, usize::MAX).into()
     });

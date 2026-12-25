@@ -7,8 +7,8 @@
 
 <section class="hero">
   <div class="hero__inner">
-    <p class="hero__eyebrow">OpenLineage 1.55 · Rust · Apache-2.0 OR MIT</p>
-    <h1 class="hero__title">Lineage for Rust.<br><span class="grad">Report it, test it, see it.</span></h1>
+    <p class="hero__eyebrow">OpenLineage {{ config.extra.openlineage }} · Rust · Apache-2.0 OR MIT</p>
+    <h1 class="hero__title">OpenLineage for Rust.<br><span class="grad">Report it, test it, see it.</span></h1>
     <p class="hero__lede">
       A typed OpenLineage model that keeps everything it does not understand, a client that reads
       the same configuration as the Python and Java clients and never lets lineage break the job,
@@ -34,7 +34,7 @@
 
 <section class="strip" aria-label="At a glance">
   <div class="strip__inner">
-    <div class="stat"><span class="stat__n">40 / 40</span><span class="stat__l">core facets typed, checked against the official schemas</span></div>
+    <div class="stat"><span class="stat__n">41 / 41</span><span class="stat__l">core facets typed, checked against the official schemas</span></div>
     <div class="stat"><span class="stat__n">0</span><span class="stat__l">unknown fields lost round-tripping Python and Java events</span></div>
     <div class="stat"><span class="stat__n">1</span><span class="stat__l">command to a lineage server with a console</span></div>
     <div class="stat"><span class="stat__n">60 s</span><span class="stat__l">longest any emit can take, by default</span></div>
@@ -74,7 +74,7 @@ let rows = client
     <div class="pillars">
       <article class="pillar">
         <h3>Spec-exact, never lossy</h3>
-        <p>Every core facet of OpenLineage 1.55 is a type. Members and facets it does not know survive a read and a write unchanged, and validation names every problem with its JSON path.</p>
+        <p>Every core facet of OpenLineage {{ config.extra.openlineage }} is a type. Members and facets it does not know survive a read and a write unchanged, and validation names every problem with its JSON path.</p>
         <a class="pillar__link" href="https://docs.rs/rustlineage" rel="noopener">The model on docs.rs →</a>
       </article>
       <article class="pillar">
@@ -97,8 +97,8 @@ let rows = client
     <p class="section__lede">
       <code>rustlineage serve</code> takes events from any OpenLineage producer — Airflow, Spark, dbt,
       the Python and Java clients — on the same endpoint as Marquez, keeps them in memory or, with
-      <code>--store</code>, in a file of plain OpenLineage JSON lines, and answers lineage graphs down to columns. The console shows them as
-      they arrive.
+      <code>--store</code>, in a file of plain OpenLineage JSON lines, and answers lineage graphs down to columns. The
+      console shows events as they arrive.
     </p>
     <figure class="shot">
       <a href="{{ get_url(path='screenshots/columns.webp', trailing_slash=false) }}" aria-label="Open the full-size screenshot: Column lineage of a revenue mart: each of its columns traced back through staging to the raw tables, with the schema and the columns each one comes from beside the graph">
@@ -112,7 +112,7 @@ let rows = client
     <div class="pillars">
       <article class="pillar">
         <h3>Marquez-compatible ingest</h3>
-        <p><code>POST /api/v1/lineage</code>, plain or gzip. Point <code>OPENLINEAGE_URL</code> at it and producers send unchanged.</p>
+        <p><code>POST /api/v1/lineage</code>, one event or a batch, plain or gzip. Point <code>OPENLINEAGE_URL</code> at it and producers send unchanged.</p>
         <a class="pillar__link" href="{{ get_url(path='@/docs/server.md') }}">The server →</a>
       </article>
       <article class="pillar">
@@ -150,6 +150,11 @@ open http://127.0.0.1:5000/</code></pre>
 export OPENLINEAGE_URL=http://127.0.0.1:5000</code></pre>
       </article>
       <article class="shape">
+        <h3>See what a change breaks</h3>
+<pre><code class="language-bash">rustlineage graph orders --direction downstream
+# every job and dataset that depends on it</code></pre>
+      </article>
+      <article class="shape">
         <h3>Check events in CI</h3>
 <pre><code class="language-bash">rustlineage check events.jsonl
 # exit 1, with every problem and its JSON path</code></pre>
@@ -162,87 +167,24 @@ export OPENLINEAGE_URL=http://127.0.0.1:5000</code></pre>
   <div class="wrap">
     <h2 class="section__title">Questions</h2>
     <div class="faq">
+      {%- for item in config.extra.faq %}
       <details class="faq__item">
-        <summary>Does it work with Marquez, DataHub or other OpenLineage backends?</summary>
-        <p>Yes. The client sends standard OpenLineage events over HTTP, Kafka or files, configured like the Python and Java clients, so any backend that accepts OpenLineage receives them. The built-in server accepts the same ingest API as Marquez.</p>
+        <summary>{{ item.q }}</summary>
+        <p>{{ item.a }}</p>
       </details>
-      <details class="faq__item">
-        <summary>Can lineage reporting slow down or fail my job?</summary>
-        <p>No. Every emit ends within its retry deadline, the background queue drops and counts events instead of blocking when it is full, and a backend error is logged and counted — never returned as your job's error.</p>
-      </details>
-      <details class="faq__item">
-        <summary>Do I need the server to use the client?</summary>
-        <p>No. The client works with any OpenLineage backend, and the server works with any OpenLineage producer. Use either part alone, or both together.</p>
-      </details>
-      <details class="faq__item">
-        <summary>Can I run the server inside my own service?</summary>
-        <p>Yes. With the server feature, Lineage::router() is an axum router you mount next to your own routes, under any prefix; the console comes along. You can also query lineage directly from Rust.</p>
-      </details>
-      <details class="faq__item">
-        <summary>Which version of OpenLineage does it implement?</summary>
-        <p>OpenLineage 1.55.0, event schema 2-0-2, with all core facets typed and checked against the official JSON schemas. Unknown fields and custom facets are kept unchanged.</p>
-      </details>
-      <details class="faq__item">
-        <summary>How do I test the lineage my code emits?</summary>
-        <p>The testing feature gives you a recording client: run your code against it and assert on runs, inputs and outputs in plain cargo test, with every event checked against the bundled official schemas.</p>
-      </details>
+      {%- endfor %}
     </div>
   </div>
 </section>
 <script type="application/ld+json">
 {
- "@context": "https://schema.org",
- "@type": "FAQPage",
- "mainEntity": [
-  {
-   "@type": "Question",
-   "name": "Does it work with Marquez, DataHub or other OpenLineage backends?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "Yes. The client sends standard OpenLineage events over HTTP, Kafka or files, configured like the Python and Java clients, so any backend that accepts OpenLineage receives them. The built-in server accepts the same ingest API as Marquez."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "Can lineage reporting slow down or fail my job?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "No. Every emit ends within its retry deadline, the background queue drops and counts events instead of blocking when it is full, and a backend error is logged and counted \u2014 never returned as your job's error."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "Do I need the server to use the client?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "No. The client works with any OpenLineage backend, and the server works with any OpenLineage producer. Use either part alone, or both together."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "Can I run the server inside my own service?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "Yes. With the server feature, Lineage::router() is an axum router you mount next to your own routes, under any prefix; the console comes along. You can also query lineage directly from Rust."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "Which version of OpenLineage does it implement?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "OpenLineage 1.55.0, event schema 2-0-2, with all core facets typed and checked against the official JSON schemas. Unknown fields and custom facets are kept unchanged."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "How do I test the lineage my code emits?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "The testing feature gives you a recording client: run your code against it and assert on runs, inputs and outputs in plain cargo test, with every event checked against the bundled official schemas."
-   }
-  }
- ]
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {%- for item in config.extra.faq %}
+    { "@type": "Question", "name": {{ item.q | json_encode | safe }}, "acceptedAnswer": { "@type": "Answer", "text": {{ item.a | json_encode | safe }} } }{% if not loop.last %},{% endif %}
+    {%- endfor %}
+  ]
 }
 </script>
 

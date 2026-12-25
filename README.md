@@ -26,9 +26,8 @@ reports into a lineage graph. This crate lets Rust jobs report it, and is such a
 </tr>
 </table>
 
-- **Spec-exact.** All 40 core facets of OpenLineage 1.55.0 are typed and tested against the
-  official JSON schemas; events from the Python and Java clients round-trip unchanged (the same JSON, empty facet maps
-  aside).
+- **Spec-exact.** All 41 core facets of OpenLineage 1.56.0 are typed and tested against the
+  official JSON schemas; events from the Python and Java clients round-trip unchanged.
 - **Never lossy.** Unknown members and custom facets survive a read and a write unchanged.
 - **Small when you want it.** `default-features = false` is the model alone: serde,
   serde_json, jiff, uuid, thiserror. No runtime, no HTTP stack.
@@ -41,6 +40,8 @@ reports into a lineage graph. This crate lets Rust jobs report it, and is such a
 - **A server in one command.** `rustlineage serve` takes events from any OpenLineage producer,
   answers lineage graphs down to columns, and shows them in a console: what failed, what feeds
   what, every run and event, live.
+- **Impact from the terminal.** `rustlineage graph orders` prints what feeds a table and what
+  depends on it, from a server or a file, as text, Mermaid or JSON.
 
 ```bash
 cargo add rustlineage
@@ -145,44 +146,24 @@ transport:
     type: api_key # the key from OPENLINEAGE__TRANSPORT__AUTH__APIKEY, kept out of the file
 ```
 
-Looked up in `$OPENLINEAGE_CONFIG`, `./openlineage.yml`, `~/.openlineage/openlineage.yml` (or the
-path given to `Client::from_file`), merged with `OPENLINEAGE__TRANSPORT__URL=…` style variables;
-`OPENLINEAGE_URL` + `OPENLINEAGE_API_KEY` work too, and `OPENLINEAGE_DISABLED=true` turns it all
-off. Transports: `http` (API key, JWT, OAuth2 client credentials, custom CA, mTLS, gzip), `console`
-(standard error), `file`, `composite`, `kafka`. Tags, environment-variable facets and job filters
-come from the same file.
+Looked up in `$OPENLINEAGE_CONFIG`, `./openlineage.yml` and `~/.openlineage/openlineage.yml`, and
+completed by `OPENLINEAGE__TRANSPORT__URL=…` style variables; `OPENLINEAGE_URL` alone works too.
+Transports: `http` (API key, JWT, OAuth2, custom CA, mTLS, gzip), `kafka` (every property by its
+Java or librdkafka name), `file`, `console`, `composite`. Errors name the file and the key, and
+`client.destination().plaintext()` lets a service refuse unencrypted lineage at startup. See
+[Configuration](https://hupe1980.github.io/rustlineage/docs/configuration/).
 
-The client logs once which source it used and where events go, without credentials;
-`client.source()` and `client.destination()` return the same, so a service can refuse plaintext at
-startup with `client.destination().plaintext()`. Errors name the file and the key:
-
-```text
-configuration error in ./openlineage.yml at `transport.verify`: turning TLS verification off is not supported; trust a private CA with sslContext.caCertPath
-```
-
-Or in code: `Client::builder().url("https://lineage.example.com").api_key(key).build()?`; every
-credential parameter takes a `SecretString` as well as a string.
+Or in code: `Client::builder().url("https://lineage.example.com").api_key(key).build()?`.
 
 ### Delivery
 
-- `emit(event).await` validates, sends, retries `408`, `429`, `500`, `502`, `503`, `504` with capped exponential backoff and
-  `Retry-After`, and returns when the backend accepted it — always within the retry policy's
-  `max_elapsed` (60 s by default).
-- `spawn_emit(event)` never waits: one ordered background worker, a bounded queue (10,000), and a
+- `emit(event).await` validates, sends and retries with backoff, and always returns within the retry
+  policy's `max_elapsed` (60 s by default).
+- `spawn_emit(event)` never waits: a background worker sends in order from a bounded queue, and a
   full queue drops and counts instead of blocking your job.
-- `flush(timeout)` and `shutdown(timeout)` report what was still pending; `stats()` counts sent,
-  failed, dropped and retried events.
-- `prepare(event)` gives you the event exactly as it will be sent — tags, facets, producer — or why
-  it will not be; send that same copy and what you show is what the backend got.
+- `shutdown(timeout)` drains the queue and reports what was still pending.
 
-A custom transport is one method:
-
-```rust
-#[rustlineage::async_trait]
-impl Transport for MyQueue {
-    async fn send(&self, event: &Event) -> rustlineage::Result<()> { /* … */ }
-}
-```
+[Delivery](https://hupe1980.github.io/rustlineage/docs/delivery/) has the details.
 
 ### Testing
 
@@ -205,20 +186,19 @@ recorder.assert_all_finished(); // no run left without COMPLETE, FAIL or ABORT
 brew install hupe1980/tap/rustlineage      # or: cargo install rustlineage --features cli
 rustlineage serve --demo                   # a week of a demo pipeline: open http://127.0.0.1:5000/
 rustlineage serve --store lineage.jsonl    # yours: OPENLINEAGE_URL=http://127.0.0.1:5000
-rustlineage tail                           # events as they arrive, in a second terminal
+rustlineage graph marts/daily_revenue      # what feeds it, what depends on it
+rustlineage tail                           # events as they arrive
+rustlineage check events.jsonl             # every problem in a file of events, with its JSON path
 ```
 
 The [console](https://hupe1980.github.io/rustlineage/docs/console/) at `/ui/` shows every job's latest run, the graph
 around any job or dataset down to columns, runs with their errors and stack traces, and events as
-they arrive. It is part of the binary; everything a producer sends is shown as text. `rustlineage tail` prints:
-
-```text
-10:00:00  START     analytics/daily_sales  postgres://db:5432/shop.public.orders → ·  run …2c3d4e5f
-10:04:12  COMPLETE  analytics/daily_sales  postgres://db:5432/shop.public.orders → s3://lake/marts/daily_sales  run …2c3d4e5f
-```
+they arrive. It is part of the binary.
 
 Ingest is Marquez-compatible (`POST /api/v1/lineage`, plain or gzip), so Airflow, Spark, dbt and
-the Python and Java clients send to it unchanged. Ask it what feeds a table, down to columns:
+the Python and Java clients send to it unchanged; `POST /api/v1/lineage/batch` takes many events in
+one write. The graph is the lineage as it is: a job's completed run replaces what earlier runs read
+and wrote. Ask it what feeds a table, down to columns:
 
 ```bash
 curl 'localhost:5000/api/v1/lineage?type=dataset&namespace=s3://lake&name=marts/daily_sales&direction=upstream&columns=true'
@@ -239,9 +219,6 @@ let app = axum::Router::new().nest("/lineage", lineage.router()); // API and con
 let job = lineage.job("analytics", "daily_sales");                 // or query it from Rust
 ```
 
-`rustlineage check events.jsonl` validates events from files or standard input, with every problem
-and its JSON path.
-
 ## Features
 
 | Feature | Default | Adds |
@@ -251,7 +228,7 @@ and its JSON path.
 | `testing` | no | `rustlineage::testing`: a recording client with schema assertions; with `server`, an in-process server |
 | `server` | no | `rustlineage::server`: store, index, axum router; needs no client |
 | `ui` | no | the console, embedded in the router at `ui/` |
-| `cli` | no | the `rustlineage` binary: `serve`, `tail`, `check`; includes `client`, `server` and `ui` |
+| `cli` | no | the `rustlineage` binary: `serve`, `graph`, `tail`, `check`; includes `client`, `server` and `ui` |
 
 ## Docs
 
@@ -260,6 +237,21 @@ and its JSON path.
 [Testing](https://hupe1980.github.io/rustlineage/docs/testing/) · [Server](https://hupe1980.github.io/rustlineage/docs/server/) · [Command line](https://hupe1980.github.io/rustlineage/docs/cli/) ·
 [Security](https://hupe1980.github.io/rustlineage/docs/security/) · [Troubleshooting](https://hupe1980.github.io/rustlineage/docs/troubleshooting/) ·
 [API reference](https://docs.rs/rustlineage)
+
+## Status
+
+Pre-1.0: a minor release may break the API; the [changelog](CHANGELOG.md) says how.
+
+Tested on every change: every model type against the official schemas, real Python and Java client
+events, delivery under failure, the server against hostile input and a failing disk, Kafka against
+a real broker. On every push to main: Marquez end to end, and fuzzing of parsing, validation and
+ingest.
+
+Not proven: large installations. The server is one process with its index in memory, no replication
+and no built-in retention for the event file; benchmarks go to 10,000 events. It has had no
+external security audit. Windows is not tested.
+
+Report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
 ## Development
 

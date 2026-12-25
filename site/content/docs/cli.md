@@ -1,6 +1,6 @@
 +++
 title = "Command line"
-description = "rustlineage serve, tail and check: run a lineage server, watch events arrive, validate event files."
+description = "rustlineage serve, graph, tail and check: run a lineage server, see what a table depends on, watch events arrive, validate event files."
 weight = 8
 +++
 
@@ -33,13 +33,52 @@ rustlineage serve --addr 0.0.0.0:5000 --token "$TOKEN"
 |---|---|
 | `--addr` | where to listen; `127.0.0.1:5000` by default |
 | `--store FILE` | keep events in this JSON lines file, created if missing |
-| `--sync` | sync the store to disk after every event |
+| `--sync` | sync the store to disk after every event or batch |
 | `--demo` | start with a week of a demo pipeline's lineage, in memory (not with `--store`) |
 | `--token`, `RUSTLINEAGE_TOKEN` | require `Authorization: Bearer <token>` on every route but `/healthz`, `/` (a redirect) and the console's files, which hold no data |
 
 Bound beyond loopback without a token, it warns: anyone who can reach it can read and write
 lineage. Producers send the token as their API key (`OPENLINEAGE_API_KEY`). Ctrl-C stops it
 cleanly; every acknowledged event is already in the store.
+
+## `rustlineage graph`
+
+Show what feeds a dataset or job, and what depends on it: before you change a table, or when one is
+wrong.
+
+```text
+$ rustlineage graph staging/orders
+staging/orders  dataset in s3://shop-lake
+upstream
+└─ stg_orders  job in shop  COMPLETE
+   └─ raw/orders  dataset in s3://shop-lake
+      └─ extract_orders  job in shop  COMPLETE
+         └─ shop.public.orders  dataset in postgres://shop-db:5432
+downstream
+├─ customer_ltv  job in shop  FAIL
+│  └─ marts/customer_ltv  dataset in s3://shop-lake
+└─ daily_revenue  job in shop  COMPLETE
+   └─ marts/daily_revenue  dataset in s3://shop-lake
+      └─ sales_dashboard_refresh  job in bi  START
+         └─ dashboards/sales  dataset in superset://bi
+```
+
+| Option | |
+|---|---|
+| `--url`, `--token` | the server, as for [`tail`](#rustlineage-tail) |
+| `--file FILE` | read a file of events instead, such as the client's file transport writes; it is neither changed nor locked |
+| `--direction` | `upstream`, `downstream` or `both` (default) |
+| `--depth N` | hops to follow, 20 by default and at most |
+| `--columns` | follow a dataset's columns |
+| `--format` | `tree` (default), `mermaid` for a diagram in Markdown, `json` |
+| `--namespace`, `--type` | pick one when several have the name |
+
+Part of a name is enough when only one job or dataset has it; otherwise the candidates are listed
+and it exits 1.
+
+```bash
+rustlineage graph staging/orders --direction downstream --format mermaid >> pull-request.md
+```
 
 ## `rustlineage tail`
 

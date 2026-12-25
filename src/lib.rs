@@ -5,12 +5,12 @@
 //!
 //! [OpenLineage](https://openlineage.io) is the open standard for reporting what data pipelines
 //! do: each run of a job says what it read and what it wrote. This crate speaks event schema 2-0-2
-//! with the facets of OpenLineage 1.55.0, and reads `openlineage.yml` like the Python and Java
+//! with the facets of OpenLineage 1.56.0, and reads `openlineage.yml` like the Python and Java
 //! clients.
 //!
 //! The model is always available and needs only `serde`, `serde_json`, `jiff`, `uuid` and
-//! `thiserror`; the `client` feature (on by default) adds transports and delivery, and the
-//! `server` feature an embeddable lineage server, and `ui` its web console.
+//! `thiserror`; the `client` feature (on by default) adds transports and delivery, the `server`
+//! feature an embeddable lineage server, and `ui` its web console.
 //!
 //! # The model
 //!
@@ -80,7 +80,7 @@
 //! | `testing` | no | [`testing`]: a recording client that checks events against the official schemas; with `server`, an in-process server |
 //! | `server` | no | [`server`]: an embeddable lineage server (store, index, axum router); needs no client |
 //! | `ui` | no | the web console on the [`server`] router, at `ui/` |
-//! | `cli` | no | the `rustlineage` binary: `serve`, `tail`, `check`; turns on `client`, `server` and `ui` |
+//! | `cli` | no | the `rustlineage` binary: `serve`, `graph`, `tail`, `check`; turns on `client`, `server` and `ui` |
 //!
 //! `kafka` and `testing` turn on `client`.
 //!
@@ -119,13 +119,13 @@ pub use config::ConfigSource;
 pub use error::{Error, Result};
 #[cfg(feature = "client")]
 pub use secrecy::SecretString;
-#[cfg(feature = "kafka")]
-pub use transport::KafkaTransport;
 #[cfg(feature = "client")]
 pub use transport::{
     CompositeTransport, ConsoleTransport, Destination, FileTransport, HttpTransport,
     HttpTransportBuilder, Transport,
 };
+#[cfg(feature = "kafka")]
+pub use transport::{KafkaTransport, KafkaTransportBuilder};
 
 #[cfg(feature = "server")]
 pub mod server;

@@ -34,7 +34,7 @@ pub(crate) use destination::is_loopback;
 pub use file::FileTransport;
 pub use http::{HttpTransport, HttpTransportBuilder};
 #[cfg(feature = "kafka")]
-pub use kafka::KafkaTransport;
+pub use kafka::{KafkaTransport, KafkaTransportBuilder};
 
 pub(crate) use composite::from_config as composite_from_config;
 pub(crate) use file::from_config as file_from_config;

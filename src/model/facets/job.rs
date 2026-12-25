@@ -217,6 +217,51 @@ facet!(
     [JobFacet]
 );
 
+/// `parent` on a job: the job this one belongs to by design, such as the DAG of a task. A run's
+/// [`Parent`](super::Parent) takes precedence.
+///
+/// ```
+/// use rustlineage::{Job, facets::JobParent};
+/// let task = Job::new("airflow", "daily.load").with(JobParent::new("airflow", "daily"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobParent {
+    /// The parent job.
+    pub job: super::ParentJob,
+    /// The root of the hierarchy, when the parent has a parent itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<JobRoot>,
+}
+facet!(
+    JobParent,
+    "parent",
+    "1-0-0",
+    "ParentJobFacet",
+    "ParentJobFacet",
+    [JobFacet]
+);
+
+impl JobParent {
+    /// The job `namespace`/`name`.
+    pub fn new(namespace: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            job: super::ParentJob {
+                namespace: namespace.into(),
+                name: name.into(),
+                facets: None,
+            },
+            root: None,
+        }
+    }
+}
+
+/// The root of a design-time job hierarchy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobRoot {
+    /// The root job.
+    pub job: super::ParentJob,
+}
+
 /// `lineage` on a job: explicit lineage declared by the job, or observed in a run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct JobLineage {

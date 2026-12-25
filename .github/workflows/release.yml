@@ -2,7 +2,7 @@ name: Release
 
 # Everything a version ships, from one `v*` tag:
 #
-#     verify + console -> binaries -> crates.io -> GitHub release -> Homebrew tap -> brew install
+#     verify + console -> binaries -> SBOM, provenance -> crates.io -> GitHub release -> Homebrew tap -> brew install
 #
 # The order is by increasing irreversibility. Binaries and a GitHub release can be deleted; a
 # crates.io version cannot (a yank still burns the number), so it goes after everything that can
@@ -90,7 +90,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # aws-lc and ring are compiled from C here, so a musl target needs the musl toolchain even on
+      # aws-lc is compiled from C here, so a musl target needs the musl toolchain even on
       # a runner of the same architecture; the arm64 images lack cmake.
       - name: Install the musl toolchain
         if: runner.os == 'Linux'
@@ -124,9 +124,44 @@ jobs:
             *.tar.gz
             *.tar.gz.sha256
 
+  sbom:
+    name: Bill of materials and provenance
+    needs: [binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx@0.5.9
+      # What the binaries are built from, over all their targets.
+      - run: |
+          cargo cyclonedx --format json --features cli --target all \
+            --override-filename "rustlineage-${GITHUB_REF_NAME//\//-}.cdx"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustlineage-sbom
+          path: "*.cdx.json"
+          if-no-files-found: error
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: rustlineage-*
+          path: artifacts
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name != 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          subject-path: |
+            artifacts/*.tar.gz
+            artifacts/*.cdx.json
+
   crates-io:
     name: Publish to crates.io
-    needs: [binaries]
+    needs: [sbom]
     if: github.event_name != 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     # Trusted publishing: crates.io trusts this workflow in the `crates-io` environment and hands
@@ -180,6 +215,7 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/*.tar.gz.sha256
+            artifacts/*.cdx.json
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 

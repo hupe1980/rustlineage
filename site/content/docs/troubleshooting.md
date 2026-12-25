@@ -57,9 +57,12 @@ does not trust. Point `sslContext.caCertPath` at that CA's PEM file.
 
 ## Kafka: `kafka: send to {topic} failed: …`
 
-The broker did not take the event; it is retried until the retry policy's `max_elapsed`. With
-`unknown topic` in the cause, the broker refuses to create topics
-(`auto.create.topics.enable=false`): create the topic first.
+A broker that is away or busy is retried until the retry policy's `max_elapsed`; a refused login or
+missing permission fails at once. With `unknown topic` in the cause, the broker refuses to create
+topics (`auto.create.topics.enable=false`): create the topic first.
+
+`unknown property …` or `… is not supported` is a [configuration](@/docs/configuration.md#kafka-feature-kafka)
+error: the client does not start with a property it would ignore.
 
 ## `the delivery queue is full`
 

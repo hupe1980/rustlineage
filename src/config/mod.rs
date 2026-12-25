@@ -1,5 +1,5 @@
 //! Configuration the way every OpenLineage client reads it: `openlineage.yml` and
-//! `OPENLINEAGE_*` variables (the Python client's contract at 1.55.0).
+//! `OPENLINEAGE_*` variables (the Python client's contract at 1.56.0).
 
 mod env;
 

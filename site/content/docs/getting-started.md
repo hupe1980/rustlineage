@@ -72,7 +72,7 @@ With Marquez, open <http://localhost:3000>.
 ## 4. Go further
 
 - **Facets.** `.facet(…)` adds run facets, `.job_facet(…)` job facets, `Dataset::with(…)` dataset
-  facets; all 40 official facets are typed (`rustlineage::facets`).
+  facets; all 41 official facets are typed (`rustlineage::facets`).
 - **Parents.** `client.run("ns", "task").parent(&dag_run)` links runs into a tree.
 - **Manual control.** `start()` returns a guard; end it with `complete()`, `fail(&err)` or
   `abort()`, and send progress with `running()`.

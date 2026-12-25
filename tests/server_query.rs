@@ -342,3 +342,254 @@ async fn the_openapi_document_describes_every_route() {
         );
     }
 }
+
+fn hour(hour: u32) -> jiff::Timestamp {
+    at(&format!("2026-12-03T{hour:02}:00:00Z"))
+}
+
+fn table(name: &str) -> Dataset {
+    Dataset::new("db", name)
+}
+
+/// A run of `etl/job` at `hour` reading and writing the named tables.
+fn run_of(event_type: EventType, hour_: u32, inputs: &[&str], outputs: &[&str]) -> RunEvent {
+    let mut run = RunEvent::new(event_type, Uuid::now_v7(), Job::new("etl", "job")).at(hour(hour_));
+    run.inputs = inputs.iter().map(|name| table(name)).collect();
+    run.outputs = outputs.iter().map(|name| table(name)).collect();
+    run
+}
+
+/// `etl/job`'s inputs and outputs, checked against what the datasets say about it.
+fn edges(lineage: &Lineage) -> (Vec<String>, Vec<String>) {
+    let job = lineage.job("etl", "job").unwrap().summary;
+    for dataset in lineage.datasets("db", Page::default()).items {
+        let detail = lineage.dataset(&dataset.namespace, &dataset.name).unwrap();
+        let named = |refs: &[rustlineage::server::NodeRef]| refs.iter().any(|r| r.name == "job");
+        let within =
+            |refs: &[rustlineage::server::NodeRef]| refs.iter().any(|r| r.name == dataset.name);
+        assert_eq!(named(&detail.summary.consumers), within(&job.inputs));
+        assert_eq!(named(&detail.summary.producers), within(&job.outputs));
+    }
+    let names = |refs: Vec<rustlineage::server::NodeRef>| {
+        refs.into_iter().map(|r| r.name).collect::<Vec<_>>()
+    };
+    (names(job.inputs), names(job.outputs))
+}
+
+fn named(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| (*n).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn a_completed_run_replaces_the_edges_of_earlier_ones() {
+    use EventType::{Complete, Fail, Start};
+    let lineage = Lineage::in_memory();
+    let steps = [
+        (Complete, 1, ["a", "b"], ["x"], vec!["a", "b"], vec!["x"]),
+        // Not finished: what it names is added, nothing is dropped.
+        (
+            Start,
+            2,
+            ["b", "c"],
+            ["y"],
+            vec!["a", "b", "c"],
+            vec!["x", "y"],
+        ),
+        (
+            Fail,
+            3,
+            ["d", "d"],
+            ["x"],
+            vec!["a", "b", "c", "d"],
+            vec!["x", "y"],
+        ),
+        (Complete, 4, ["c", "c"], ["y"], vec!["c"], vec!["y"]),
+        // Older than the newest completed run: history, not the present.
+        (Complete, 2, ["a", "b"], ["x"], vec!["c"], vec!["y"]),
+    ];
+    for (kind, hour, inputs, outputs, reads, writes) in steps {
+        let run = run_of(kind, hour, &inputs, &outputs);
+        lineage.ingest(event(run)).await.unwrap();
+        let expected = (named(&reads), named(&writes));
+        assert_eq!(edges(&lineage), expected, "after {kind:?} at {hour}");
+    }
+    // The graph shows that run, no more.
+    let graph = lineage.graph(&GraphQuery::job("etl", "job")).unwrap();
+    assert_eq!(ids(&graph).len(), 3, "{graph:?}");
+}
+
+#[tokio::test]
+async fn a_completed_run_that_names_no_datasets_drops_nothing() {
+    let lineage = Lineage::in_memory();
+    for run in [
+        run_of(EventType::Complete, 1, &["a"], &["x"]),
+        run_of(EventType::Complete, 2, &[], &[]),
+    ] {
+        lineage.ingest(event(run)).await.unwrap();
+    }
+    assert_eq!(edges(&lineage), (named(&["a"]), named(&["x"])));
+}
+
+#[tokio::test]
+async fn edges_outlive_the_runs_that_reported_them() {
+    let limits = rustlineage::server::Limits {
+        runs_per_job: 2,
+        ..Default::default()
+    };
+    let lineage = Lineage::open_with(rustlineage::server::MemoryStore::new(), limits)
+        .await
+        .unwrap();
+    lineage
+        .ingest(event(run_of(EventType::Complete, 1, &["a"], &["x"])))
+        .await
+        .unwrap();
+    for hour in 2..6 {
+        let run = run_of(EventType::Fail, hour, &[], &[]);
+        lineage.ingest(event(run)).await.unwrap();
+    }
+    assert_eq!(edges(&lineage), (named(&["a"]), named(&["x"])));
+}
+
+#[tokio::test]
+async fn declared_edges_stay_whatever_runs_report() {
+    let lineage = Lineage::in_memory();
+    let declare = |hour_: u32, input: &str| -> Event {
+        let mut declared = rustlineage::JobEvent::new(Job::new("etl", "job"));
+        declared.event_time = hour(hour_);
+        declared.inputs = vec![table(input)];
+        declared.with_producer("https://example.com").into()
+    };
+    lineage.ingest(declare(1, "a")).await.unwrap();
+    lineage.ingest(declare(2, "b")).await.unwrap();
+    assert_eq!(
+        edges(&lineage).0,
+        named(&["b"]),
+        "a declaration replaces the last"
+    );
+    let run = run_of(EventType::Complete, 3, &["c"], &["x"]);
+    lineage.ingest(event(run)).await.unwrap();
+    assert_eq!(edges(&lineage), (named(&["b", "c"]), named(&["x"])));
+}
+
+#[tokio::test]
+async fn the_latest_run_is_the_one_that_began_last_not_the_one_that_arrived_last() {
+    let lineage = Lineage::in_memory();
+    let newest = run_of(EventType::Complete, 5, &["a"], &[]);
+    let newest_id = newest.run.run_id;
+    lineage.ingest(event(newest)).await.unwrap();
+    let backfilled = run_of(EventType::Fail, 1, &["a"], &[]);
+    lineage.ingest(event(backfilled)).await.unwrap();
+    let job = lineage.job("etl", "job").unwrap();
+    assert_eq!(job.runs[0].id, newest_id);
+    let latest = job.summary.latest_run.unwrap();
+    assert_eq!((latest.id, latest.state), (newest_id, EventType::Complete));
+}
+
+#[tokio::test]
+async fn a_late_event_only_fills_in_missing_facets() {
+    use rustlineage::facets::{JobType, SourceCodeLocation};
+    let lineage = Lineage::in_memory();
+    let with = |hour, job: Job| {
+        let mut run = run_of(EventType::Complete, hour, &[], &[]);
+        run.job = job;
+        event(run)
+    };
+    let new = Job::new("etl", "job").with(JobType::batch("SPARK"));
+    let old = Job::new("etl", "job")
+        .with(JobType::batch("DBT"))
+        .with(SourceCodeLocation::git("https://example.com/repo"));
+    lineage.ingest(with(2, new)).await.unwrap();
+    lineage.ingest(with(1, old)).await.unwrap();
+    let facets = lineage.job("etl", "job").unwrap().facets;
+    assert_eq!(facets["jobType"]["integration"], "SPARK");
+    assert_eq!(facets["sourceCodeLocation"]["type"], "git");
+}
+
+#[tokio::test]
+async fn a_run_id_used_by_two_jobs_damages_neither() {
+    let lineage = Lineage::in_memory();
+    let mine = run_of(EventType::Complete, 1, &["a"], &["x"]);
+    let mut other = run_of(EventType::Complete, 2, &["b"], &["y"]);
+    other.run = mine.run.clone();
+    other.job = Job::new("etl", "other");
+    lineage.ingest(event(mine)).await.unwrap();
+    lineage.ingest(event(other)).await.unwrap();
+    assert_eq!(edges(&lineage), (named(&["a"]), named(&["x"])));
+    let other = lineage.job("etl", "other").unwrap().summary;
+    assert_eq!(
+        (&*other.inputs[0].name, &*other.outputs[0].name),
+        ("b", "y")
+    );
+}
+
+#[tokio::test]
+async fn column_lineage_is_replaced_by_its_writer_and_goes_with_it() {
+    let lineage = Lineage::in_memory();
+    let columns = |field: &str, from: &str| {
+        table("x").with(ColumnLineage::default().field(field, [InputField::new("db", from, "id")]))
+    };
+    let run = |job: &str, hour_: u32, output: Dataset| {
+        event(
+            RunEvent::complete(Uuid::now_v7(), Job::new("etl", job))
+                .at(hour(hour_))
+                .output(output),
+        )
+    };
+    let fields = || {
+        let columns = lineage.dataset("db", "x").unwrap().columns;
+        columns.into_keys().collect::<Vec<_>>()
+    };
+    lineage
+        .ingest(run("one", 1, columns("old", "a")))
+        .await
+        .unwrap();
+    lineage
+        .ingest(run("two", 2, columns("other", "b")))
+        .await
+        .unwrap();
+    assert_eq!(fields(), ["old", "other"]);
+    lineage
+        .ingest(run("one", 3, columns("new", "a")))
+        .await
+        .unwrap();
+    assert_eq!(
+        fields(),
+        ["new", "other"],
+        "the writer's own report is replaced"
+    );
+    lineage.ingest(run("two", 4, table("y"))).await.unwrap();
+    assert_eq!(fields(), ["new"], "the job no longer writes the dataset");
+}
+
+#[tokio::test]
+async fn lineage_facets_give_edges_and_columns() {
+    let lineage = Lineage::in_memory();
+    let mut run = serde_json::to_value(event(run_of(EventType::Complete, 1, &[], &[]))).unwrap();
+    run["job"]["facets"] = serde_json::json!({"lineage": {
+        "_producer": "https://example.com",
+        "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json",
+        "entries": [{
+            "type": "DATASET", "namespace": "db", "name": "x",
+            "inputs": [{"type": "DATASET", "namespace": "db", "name": "a"}],
+            "fields": {"total": {"inputs": [
+                {"type": "DATASET", "namespace": "db", "name": "b", "field": "price"}
+            ]}}
+        }]
+    }});
+    lineage
+        .ingest_json(run.to_string().as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(edges(&lineage), (named(&["a", "b"]), named(&["x"])));
+    let columns = lineage.dataset("db", "x").unwrap().columns;
+    assert_eq!(columns["total"][0].name, "b");
+    assert_eq!(columns["total"][0].field, "price");
+}
+
+#[tokio::test]
+async fn a_stream_resumed_past_the_end_starts_over() {
+    // The follower saw more events than the server, started again on an empty store, knows.
+    let server = testing::serve(pipeline().await).await;
+    let url = format!("{}/api/v1/stream", server.url);
+    assert_eq!(read_stream(url, 2, Some("900")).await, ["1", "2"]);
+}

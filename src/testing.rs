@@ -389,11 +389,11 @@ const FACETS_URL: &str = "https://openlineage.io/spec/facets/";
 
 macro_rules! schemas {
     ($($file:literal),* $(,)?) => {
-        &[$(($file, include_str!(concat!("../schemas/openlineage-1.55.0/facets/", $file)))),*]
+        &[$(($file, include_str!(concat!("../schemas/openlineage-1.56.0/facets/", $file)))),*]
     };
 }
 
-/// The official facet schemas of OpenLineage 1.55.0, by file name.
+/// The official facet schemas of OpenLineage 1.56.0, by file name.
 const FACET_SCHEMAS: &[(&str, &str)] = schemas![
     "BaseSubsetDatasetFacet.json",
     "CatalogDatasetFacet.json",
@@ -421,6 +421,7 @@ const FACET_SCHEMAS: &[(&str, &str)] = schemas![
     "OutputStatisticsOutputDatasetFacet.json",
     "OwnershipDatasetFacet.json",
     "OwnershipJobFacet.json",
+    "ParentJobFacet.json",
     "ParentRunFacet.json",
     "ProcessingEngineRunFacet.json",
     "SchemaDatasetFacet.json",
@@ -434,7 +435,7 @@ const FACET_SCHEMAS: &[(&str, &str)] = schemas![
     "TagsRunFacet.json",
     "TestRunFacet.json",
 ];
-const SPEC_SCHEMA: &str = include_str!("../schemas/openlineage-1.55.0/OpenLineage.json");
+const SPEC_SCHEMA: &str = include_str!("../schemas/openlineage-1.56.0/OpenLineage.json");
 
 /// The bundled schema document for `url` (fragment ignored).
 fn bundled(url: &str) -> Option<&'static str> {

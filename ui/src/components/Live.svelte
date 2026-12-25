@@ -17,7 +17,7 @@
   {#if open && live.items.length}
     <ol class="list">
       {#each live.items as item (item.seq)}
-        {@const look = stateLook(item.state)}
+        {const look = $derived(stateLook(item.state))}
         <li>
           <a href={link(item)}>
             <span class="num muted t">{time(item.time)}</span>

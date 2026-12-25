@@ -14,6 +14,12 @@ fuzz_target!(|data: &[u8]| {
     });
     runtime.block_on(async {
         let lineage = Lineage::in_memory();
+        let batch = [b"[", data, b",", data, b"]"].concat();
+        if let Ok(report) = lineage.ingest_batch(&batch).await {
+            let summary = report.summary;
+            assert_eq!(summary.received, summary.successful + summary.failed);
+        }
+        let lineage = Lineage::in_memory();
         if let Ok(Ingested::Stored(seq)) = lineage.ingest_json(data).await {
             let stored = lineage.events(seq - 1, 1);
             serde_json::from_str::<rustlineage::Event>(&stored[0].json).expect("stored JSON parses");

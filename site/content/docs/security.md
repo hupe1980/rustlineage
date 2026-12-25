@@ -23,6 +23,8 @@ completes the file.
 - Credentials sent over plain `http://` to anything but loopback log a warning. To refuse
   instead, check `client.destination().plaintext()` at startup; it covers composite children and
   Kafka without TLS.
+- Kafka properties are checked when the transport is built; an error names the property, never its
+  value.
 - Redirects are not followed: a redirected POST would silently lose the event and could carry
   credentials elsewhere. The 3xx is reported as an error.
 
@@ -44,12 +46,14 @@ completes the file.
   and the token is never logged.
 - The embeddable router has no authentication of its own: mount it behind yours.
 - Every request is bounded: 4 MiB bodies before and after decompression (a gzip bomb stops at the
-  limit), 128 levels of JSON nesting, 1,000 facets and 10,000 column edges per event, page and graph
+  limit), 128 levels of JSON nesting, 1,000 facets and 10,000 lineage sources per event, 1,000 events per batch, page and graph
   caps. The index forgets the oldest runs and events past its caps; the memory store keeps the
   newest 100,000 events. A slow live subscriber never delays ingest. See [limits](@/docs/server.md#limits).
 - Events are validated before they are stored; the store is written before anything is indexed or
   acknowledged, by one writer, and a file store refuses a second process.
-- `tail` and `check` escape control characters in everything that comes from an event.
+- An event that was acknowledged is stored whole: a write that fails is taken back, and a sender
+  that disconnects half-way does not leave the store and the index apart.
+- `tail`, `graph` and `check` escape control characters in everything that comes from an event.
 - The ingest path is fuzzed.
 
 ## Supply chain
@@ -60,4 +64,6 @@ the server alone (`--features server`) does not pull in the client's HTTP or TLS
 
 ## Reporting
 
-Report vulnerabilities privately through GitHub security advisories on the repository.
+Report vulnerabilities privately, as [SECURITY.md](https://github.com/hupe1980/rustlineage/blob/main/SECURITY.md)
+describes. It also shows how to verify a release: binaries come with a CycloneDX bill of materials
+and build provenance.

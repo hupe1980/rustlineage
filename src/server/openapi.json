@@ -258,6 +258,85 @@
         }
       }
     },
+    "/api/v1/lineage/batch": {
+      "post": {
+        "summary": "Ingest a batch of OpenLineage events",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "maxItems": 1000,
+                "items": {
+                  "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json"
+                }
+              }
+            }
+          },
+          "description": "Plain or Content-Encoding: gzip; at most 4 MiB before and after decompression."
+        },
+        "responses": {
+          "200": {
+            "description": "every event, or some of them, accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "not a JSON array (Error), or no event accepted (BatchReport)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BatchReport"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/namespaces": {
       "get": {
         "summary": "Namespaces with counts",
@@ -1166,6 +1245,60 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "BatchReport": {
+        "type": "object",
+        "required": [
+          "status",
+          "summary",
+          "failed_events"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "success",
+              "partial_success",
+              "failure"
+            ]
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "received": {
+                "type": "integer"
+              },
+              "successful": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "retriable": {
+                "type": "integer"
+              },
+              "non_retriable": {
+                "type": "integer"
+              }
+            }
+          },
+          "failed_events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "retriable": {
+                  "type": "boolean"
+                }
+              }
+            }
           }
         }
       }

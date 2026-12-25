@@ -24,6 +24,9 @@
 //! - the [`Router`](Lineage::router) is an axum 0.8 `Router`: ingest, the read API under
 //!   `/api/v1`, a live stream, and with the `ui` feature the web console under `ui/`.
 //!
+//! A job's edges are what it reads and writes now: what job events declare, and what its runs
+//! report back to the last completed one that names datasets.
+//!
 //! Only ingest is Marquez-compatible; the read API is this server's own, described by
 //! `/api/v1/openapi.json`.
 //!
@@ -31,6 +34,8 @@
 //! binary, which takes a token. Without the client:
 //! `cargo add rustlineage --no-default-features --features server`.
 
+mod batch;
+mod flow;
 mod http;
 mod index;
 mod query;
@@ -39,6 +44,7 @@ mod store;
 pub mod ui;
 
 pub use async_trait::async_trait;
+pub use batch::{BatchFailure, BatchReport, BatchStatus, BatchSummary};
 pub use query::{
     ColumnRef, DEFAULT_DEPTH, DEFAULT_PAGE_SIZE, DEFAULT_SEARCH_HITS, DatasetDetail,
     DatasetSummary, Direction, Graph, GraphEdge, GraphNode, GraphQuery, JobDetail, JobSummary,
@@ -47,9 +53,10 @@ pub use query::{
 };
 pub use store::{DEFAULT_MEMORY_CAPACITY, Durability, JsonlStore, MemoryStore, Store, StoredEvent};
 
-use crate::facets::ColumnLineage;
 use crate::{Dataset, Event, Problems};
+use flow::Flow;
 use index::Index;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 use tokio::sync::{Mutex, broadcast};
@@ -65,9 +72,11 @@ use uuid::Uuid;
 pub struct Limits {
     /// Largest request body, before and after gzip (4 MiB).
     pub max_body: usize,
+    /// Most events in one batch (1,000).
+    pub max_batch: usize,
     /// Most facets in one event, all levels summed (1,000).
     pub max_facets: usize,
-    /// Most input fields over all column lineage facets of one event (10,000).
+    /// Most sources and fields over all lineage facets of one event (10,000).
     pub max_column_edges: usize,
     /// Runs kept per job; the oldest is forgotten (100).
     pub runs_per_job: usize,
@@ -86,6 +95,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_body: 4 * 1024 * 1024,
+            max_batch: 1_000,
             max_facets: 1_000,
             max_column_edges: 10_000,
             runs_per_job: 100,
@@ -168,7 +178,8 @@ impl Lineage {
     /// let lineage = rustlineage::server::Lineage::in_memory();
     /// ```
     pub fn in_memory() -> Self {
-        Self::build(Box::new(MemoryStore::new()), Limits::default(), Vec::new())
+        let limits = Limits::default();
+        Self::build(Box::new(MemoryStore::new()), limits, Index::new(limits), 0)
     }
 
     /// Open on `store` with the default [`Limits`] and replay it.
@@ -192,27 +203,31 @@ impl Lineage {
         Self::open_with(store, Limits::default()).await
     }
 
-    /// Open on `store` with `limits` and replay it. Events that no longer parse are skipped with
-    /// a warning.
+    /// Open on `store` with `limits` and replay it. Repeated events are skipped, and ones that no
+    /// longer parse too, with a warning.
     ///
     /// # Errors
     ///
     /// The store cannot be replayed.
     pub async fn open_with(store: impl Store, limits: Limits) -> Result<Self, Error> {
-        let events = store.replay().await?;
-        Ok(Self::build(Box::new(store), limits, events))
-    }
-
-    fn build(store: Box<dyn Store>, limits: Limits, replay: Vec<StoredEvent>) -> Self {
         let mut index = Index::new(limits);
         let mut last = 0;
-        for stored in replay {
-            last = last.max(stored.seq);
-            match serde_json::from_str::<Event>(&stored.json) {
-                Ok(event) => index.apply(Arc::new(stored), &event),
-                Err(error) => tracing::warn!(seq = stored.seq, %error, "skipping a stored event"),
-            }
-        }
+        store
+            .replay(&mut |stored| {
+                last = last.max(stored.seq);
+                match serde_json::from_str::<Event>(&stored.json) {
+                    Ok(event) if index.is_duplicate(&event, &stored.json) => {}
+                    Ok(event) => index.apply(Arc::new(stored), &event, &Flow::of(&event)),
+                    Err(error) => {
+                        tracing::warn!(seq = stored.seq, %error, "skipping a stored event");
+                    }
+                }
+            })
+            .await?;
+        Ok(Self::build(Box::new(store), limits, index, last))
+    }
+
+    fn build(store: Box<dyn Store>, limits: Limits, index: Index, last: u64) -> Self {
         let (events, _) = broadcast::channel(limits.stream_buffer.max(1));
         Self {
             inner: Arc::new(Inner {
@@ -230,7 +245,8 @@ impl Lineage {
         self.inner.limits
     }
 
-    /// Validate, store, index and broadcast an event.
+    /// Validate, store, index and broadcast an event. Once storing has begun it finishes, even when
+    /// this future is dropped. Runs on tokio.
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -261,72 +277,85 @@ impl Lineage {
     /// As [`ingest`](Self::ingest), and [`Error::Json`] when the bytes are not an event.
     pub async fn ingest_json(&self, json: &[u8]) -> Result<Ingested, Error> {
         let event: Event = serde_json::from_slice(json)?;
-        // Valid JSON is UTF-8, and raw line breaks can only be whitespace between tokens.
-        let json = String::from_utf8_lossy(json).replace(['\n', '\r'], " ");
-        self.ingest_parsed(event, json.trim().to_owned()).await
+        self.ingest_parsed(event, one_line(&String::from_utf8_lossy(json)))
+            .await
     }
 
     async fn ingest_parsed(&self, event: Event, json: String) -> Result<Ingested, Error> {
-        event.validate()?;
-        self.check_caps(&event)?;
-        let mut last = self.inner.ingest.lock().await;
-        if self.index().is_duplicate(&event, &json) {
-            return Ok(Ingested::Duplicate);
-        }
-        let stored = Arc::new(StoredEvent::new(*last + 1, json));
-        self.inner.store.append(&stored).await?;
-        *last = stored.seq;
-        self.inner
-            .index
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .apply(Arc::clone(&stored), &event);
-        // No subscriber is not an error.
-        let _ = self.inner.events.send(stored);
-        Ok(Ingested::Stored(*last))
+        let admitted = self.admit(event, json)?;
+        let ingested = self.commit(vec![admitted]).await?;
+        Ok(ingested[0])
     }
 
-    fn check_caps(&self, event: &Event) -> Result<(), Error> {
+    /// Check an event against the spec and the caps.
+    fn admit(&self, event: Event, json: String) -> Result<Admitted, Error> {
+        event.validate()?;
         let limits = self.inner.limits;
-        let datasets: Vec<&Dataset> = match event {
-            Event::Run(e) => e.inputs.iter().chain(&e.outputs).collect(),
-            Event::Job(e) => e.inputs.iter().chain(&e.outputs).collect(),
-            Event::Dataset(e) => vec![&e.dataset],
-        };
-        let own = match event {
-            Event::Run(e) => e.run.facets.len() + e.job.facets.len(),
-            Event::Job(e) => e.job.facets.len(),
-            Event::Dataset(_) => 0,
-        };
-        let facets = own
-            + datasets
-                .iter()
-                .map(|d| d.facets.len() + d.input_facets.len() + d.output_facets.len())
-                .sum::<usize>();
+        let facets = count_facets(&event);
         if facets > limits.max_facets {
             return Err(Error::TooLarge(format!(
                 "the event has {facets} facets, the limit is {}",
                 limits.max_facets
             )));
         }
-        let edges: usize = datasets
-            .iter()
-            .filter_map(|d| d.facet::<ColumnLineage>().ok().flatten())
-            .map(|c| {
-                c.dataset.len()
-                    + c.fields
-                        .values()
-                        .map(|f| f.input_fields.len())
-                        .sum::<usize>()
-            })
-            .sum();
-        if edges > limits.max_column_edges {
+        let flow = Flow::of(&event);
+        if flow.sources > limits.max_column_edges {
             return Err(Error::TooLarge(format!(
-                "the event has {edges} column lineage edges, the limit is {}",
-                limits.max_column_edges
+                "the event has {} lineage sources and fields, the limit is {}",
+                flow.sources, limits.max_column_edges
             )));
         }
-        Ok(())
+        Ok(Admitted { event, json, flow })
+    }
+
+    /// Store and index in a task of its own: a caller that goes away in between must not leave an
+    /// event stored but not shown.
+    async fn commit(&self, events: Vec<Admitted>) -> Result<Vec<Ingested>, Error> {
+        let lineage = self.clone();
+        tokio::spawn(async move { lineage.store_and_index(events).await })
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    async fn store_and_index(&self, events: Vec<Admitted>) -> Result<Vec<Ingested>, Error> {
+        let mut last = self.inner.ingest.lock().await;
+        let mut seq = *last;
+        let mut outcome = Vec::with_capacity(events.len());
+        let mut fresh = Vec::with_capacity(events.len());
+        {
+            let index = self.index();
+            let mut batch = HashSet::new();
+            for admitted in &events {
+                // Job and dataset events repeat legitimately; a run event never does.
+                let repeated = matches!(admitted.event, Event::Run(_))
+                    && !batch.insert(admitted.json.as_str());
+                if repeated || index.is_duplicate(&admitted.event, &admitted.json) {
+                    outcome.push(Ingested::Duplicate);
+                } else {
+                    seq += 1;
+                    outcome.push(Ingested::Stored(seq));
+                    fresh.push((StoredEvent::new(seq, admitted.json.as_str()), admitted));
+                }
+            }
+        }
+        if fresh.is_empty() {
+            return Ok(outcome);
+        }
+        let (stored, fresh): (Vec<_>, Vec<_>) = fresh.into_iter().unzip();
+        self.inner.store.append(&stored).await?;
+        *last = seq;
+        let stored: Vec<_> = stored.into_iter().map(Arc::new).collect();
+        {
+            let mut index = self.inner.index.write().unwrap_or_else(|e| e.into_inner());
+            for (stored, admitted) in stored.iter().zip(fresh) {
+                index.apply(Arc::clone(stored), &admitted.event, &admitted.flow);
+            }
+        }
+        for event in stored {
+            // No subscriber is not an error.
+            let _ = self.inner.events.send(event);
+        }
+        Ok(outcome)
     }
 
     /// Live events from now on.
@@ -482,7 +511,37 @@ impl Lineage {
         self.index().graph(query, self.inner.limits.graph_nodes)
     }
 
+    /// The newest sequence number still in the recent events.
+    fn newest(&self) -> u64 {
+        self.index().recent.back().map_or(0, |event| event.seq)
+    }
+
     fn index(&self) -> RwLockReadGuard<'_, Index> {
         self.inner.index.read().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// An event that passed every check, ready to store.
+struct Admitted {
+    event: Event,
+    json: String,
+    flow: Flow,
+}
+
+/// Valid JSON has raw line breaks only between tokens, where a space means the same.
+fn one_line(json: &str) -> String {
+    json.trim().replace(['\n', '\r'], " ")
+}
+
+fn count_facets(event: &Event) -> usize {
+    let of = |datasets: &[Dataset]| -> usize {
+        let each = datasets.iter();
+        each.map(|d| d.facets.len() + d.input_facets.len() + d.output_facets.len())
+            .sum()
+    };
+    match event {
+        Event::Run(e) => e.run.facets.len() + e.job.facets.len() + of(&e.inputs) + of(&e.outputs),
+        Event::Job(e) => e.job.facets.len() + of(&e.inputs) + of(&e.outputs),
+        Event::Dataset(e) => of(std::slice::from_ref(&e.dataset)),
     }
 }

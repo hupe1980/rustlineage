@@ -264,3 +264,128 @@ async fn serve_demo_refuses_a_store() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--store"));
 }
+
+/// raw → load → clean → report, one event per job, as a file.
+fn pipeline() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lineage.jsonl");
+    let step = |job: &str, input: &str, output: &str| {
+        let mut event: serde_json::Value = serde_json::from_str(&event(job)).unwrap();
+        event["inputs"] = serde_json::json!([{"namespace": "db", "name": input}]);
+        event["outputs"] = serde_json::json!([{"namespace": "db", "name": output, "facets": {
+            "columnLineage": {
+                "_producer": "https://example.com",
+                "_schemaURL": "https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json",
+                "fields": {"id": {"inputFields": [{"namespace": "db", "name": input, "field": "id"}]}}
+            }
+        }}]);
+        event.to_string()
+    };
+    let lines = [
+        step("load", "raw", "clean"),
+        "not json".to_owned(),
+        step("report", "clean", "sales_report"),
+    ];
+    // No line break at the end: the command must not add one.
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    (dir, path)
+}
+
+async fn graph(args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(BIN)
+        .arg("graph")
+        .args(args)
+        .env_remove("RUSTLINEAGE_TOKEN")
+        .env_remove("OPENLINEAGE_URL")
+        .output()
+        .await
+        .unwrap();
+    (
+        output.status.success(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn graph_shows_a_file_and_leaves_it_alone() {
+    let (_dir, path) = pipeline();
+    let file = path.to_str().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (ok, out, log) = graph(&["clean", "--file", file]).await;
+    assert!(ok, "{log}");
+    assert_eq!(
+        out,
+        "clean  dataset in db\n\
+         upstream\n\
+         └─ load  job in analytics  COMPLETE\n   \
+            └─ raw  dataset in db\n\
+         downstream\n\
+         └─ report  job in analytics  COMPLETE\n   \
+            └─ sales_report  dataset in db\n"
+    );
+    assert!(log.contains("skipping"), "the bad line is reported: {log}");
+
+    let (_, out, _) = graph(&[
+        "raw",
+        "--file",
+        file,
+        "--direction",
+        "downstream",
+        "--depth",
+        "1",
+    ])
+    .await;
+    assert!(out.contains("load") && !out.contains("clean"), "{out}");
+    let (_, out, _) = graph(&["clean", "--file", file, "--columns"]).await;
+    assert!(out.contains("clean.id") && out.contains("raw.id"), "{out}");
+    let (_, out, _) = graph(&[
+        "load", "--file", file, "--format", "mermaid", "--depth", "1",
+    ])
+    .await;
+    assert!(out.starts_with("flowchart LR\n  n0[\"load\"]\n"), "{out}");
+    let (_, out, _) = graph(&["load", "--file", file, "--format", "json"]).await;
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(json["nodes"][0]["name"], "load");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn graph_says_what_a_name_could_mean() {
+    let (_dir, path) = pipeline();
+    let file = path.to_str().unwrap();
+    // Two contain it: neither is guessed.
+    let (ok, out, log) = graph(&["report", "--file", file, "--type", "dataset"]).await;
+    assert!(
+        ok && out.contains("sales_report"),
+        "the only dataset: {log}"
+    );
+    let (ok, out, log) = graph(&["a", "--file", file]).await;
+    assert!(!ok && out.is_empty());
+    assert!(
+        log.contains("--namespace") && log.contains("sales_report"),
+        "{log}"
+    );
+    let (ok, _, log) = graph(&["nowhere", "--file", file]).await;
+    assert!(!ok && log.contains("nowhere"), "{log}");
+    let (ok, _, log) = graph(&["load", "--file", file, "--columns"]).await;
+    assert!(!ok && log.contains("dataset"), "{log}");
+    let (ok, _, log) = graph(&["load", "--file", "/nowhere.jsonl"]).await;
+    assert!(!ok && log.contains("/nowhere.jsonl"), "{log}");
+}
+
+#[tokio::test]
+async fn graph_asks_a_server() {
+    let (_dir, path) = pipeline();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("not json\n", "")).unwrap();
+    let (_server, url, _log) =
+        serve(&["--token", "s3cret", "--store", path.to_str().unwrap()]).await;
+    let (ok, _, log) = graph(&["clean", "--url", &url]).await;
+    assert!(!ok && log.contains("--token"), "{log}");
+    let (ok, out, log) = graph(&["clean", "--url", &url, "--token", "s3cret"]).await;
+    assert!(
+        ok && out.contains("raw") && out.contains("sales_report"),
+        "{out}{log}"
+    );
+}

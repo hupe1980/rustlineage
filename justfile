@@ -42,6 +42,14 @@ server-deps:
     if [ -n "$bad" ]; then echo "server-only build depends on: $bad"; exit 1; fi
     echo "server-only build: $(wc -l <<<"$deps" | tr -d ' ') crates, no client stack"
 
+# Every feature builds alone.
+features:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for f in client kafka testing server ui cli; do
+      cargo clippy --quiet --all-targets --no-default-features --features "$f" -- -D warnings
+    done
+
 # Run the server from source: `just serve --store lineage.jsonl`
 serve *args:
     cargo run --quiet --features cli -- serve {{args}}
@@ -82,7 +90,7 @@ ci:
     cargo fmt --all -- --check
     cargo clippy --all-targets --all-features -- -D warnings
     cargo clippy --all-targets --no-default-features -- -D warnings
-    cargo clippy --all-targets --no-default-features --features server -- -D warnings
+    just features
     just model-deps
     just server-deps
     cargo test --no-default-features

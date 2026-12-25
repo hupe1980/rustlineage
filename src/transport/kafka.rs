@@ -1,12 +1,10 @@
-//! Kafka transport (feature `kafka`), configured with librdkafka-style properties like the
-//! Python client.
+//! Kafka transport (feature `kafka`), configured by Kafka property name like the Python client.
 
 use crate::config;
 use crate::facets::Parent;
 use crate::{Destination, Error, Event, Result, Transport};
-use krafka::auth::{AuthConfig, TlsConfig};
-use krafka::producer::{Acks, Producer};
-use krafka::{Kafka, Record};
+use krafka::producer::{Producer, ProducerBuilder};
+use krafka::{Kafka, KrafkaError, Properties, Record};
 use secrecy::{ExposeSecret, SecretString};
 use std::collections::BTreeMap;
 use tokio::sync::OnceCell;
@@ -16,43 +14,43 @@ use tokio::sync::OnceCell;
 /// ```
 /// # fn main() -> rustlineage::Result<()> {
 /// use rustlineage::KafkaTransport;
-/// let kafka = KafkaTransport::new("broker:9092", "openlineage.events");
+/// let kafka = KafkaTransport::builder("broker:9092", "openlineage.events")
+///     .property("compression.type", "lz4")
+///     .property("linger.ms", "5")
+///     .build()?;
 /// # Ok(()) }
 /// ```
 pub struct KafkaTransport {
-    topic: String,
-    properties: BTreeMap<String, SecretString>,
-    message_key: Option<String>,
-    producer: OnceCell<(Kafka, Producer)>,
+    /// Checked by [`KafkaTransportBuilder::build`].
+    settings: KafkaTransportBuilder,
+    brokers: String,
+    tls: bool,
+    producer: OnceCell<Producer>,
 }
 
 impl std::fmt::Debug for KafkaTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KafkaTransport")
-            .field("topic", &self.topic)
-            .field("properties", &self.properties.keys().collect::<Vec<_>>())
-            .field("message_key", &self.message_key)
-            .finish()
+            .field("topic", &self.settings.topic)
+            .field("brokers", &self.brokers)
+            .field("tls", &self.tls)
+            .field("message_key", &self.settings.message_key)
+            .finish_non_exhaustive()
     }
 }
 
-impl KafkaTransport {
-    /// Produce to `topic` on the cluster reachable at `bootstrap_servers`.
-    pub fn new(bootstrap_servers: impl Into<String>, topic: impl Into<String>) -> Self {
-        Self {
-            topic: topic.into(),
-            properties: BTreeMap::from([(
-                "bootstrap.servers".into(),
-                SecretString::from(bootstrap_servers.into()),
-            )]),
-            message_key: None,
-            producer: OnceCell::new(),
-        }
-    }
+/// Builds a [`KafkaTransport`], which shows it in use.
+#[derive(Debug, Clone)]
+pub struct KafkaTransportBuilder {
+    topic: String,
+    message_key: Option<String>,
+    properties: BTreeMap<String, SecretString>,
+}
 
-    /// Set a producer property: `client.id`, `acks`, `compression.type`, `security.protocol`,
-    /// `sasl.mechanism`, `sasl.username`, `sasl.password`, `ssl.ca.location`,
-    /// `ssl.certificate.location`, `ssl.key.location`. Values are treated as secrets.
+impl KafkaTransportBuilder {
+    /// Set a connection or producer property by its Java or librdkafka name: `acks`, `linger.ms`,
+    /// `security.protocol`, `sasl.username`, `ssl.ca.location` and so on. Values are treated as
+    /// secrets.
     pub fn property(mut self, name: impl Into<String>, value: impl Into<SecretString>) -> Self {
         self.properties.insert(name.into(), value.into());
         self
@@ -64,105 +62,78 @@ impl KafkaTransport {
         self
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
-        self.properties.get(name).map(|v| v.expose_secret())
+    /// Check the settings, without connecting.
+    ///
+    /// # Errors
+    ///
+    /// A property is unknown, not supported, malformed or missing. The error names it, never its
+    /// value.
+    pub fn build(self) -> Result<KafkaTransport> {
+        self.build_from("KafkaTransport", "properties")
     }
 
-    async fn connect(&self) -> Result<(Kafka, Producer)> {
-        let servers = self
-            .get("bootstrap.servers")
-            .ok_or_else(|| Error::permanent("kafka: `bootstrap.servers` is not set"))?;
-        let mut kafka = Kafka::builder(servers)
-            .client_id(self.get("client.id").unwrap_or("rustlineage"))
-            // Like librdkafka: a topic the producer has not seen is fetched (and created if the
-            // broker allows it) instead of failing.
-            .allow_auto_create_topics(true);
-        if let Some(auth) = self.auth()? {
-            kafka = kafka.security(auth);
+    fn build_from(self, origin: &str, key: &str) -> Result<KafkaTransport> {
+        let get = |name: &str| self.properties.get(name).map(|v| v.expose_secret());
+        let brokers = get("bootstrap.servers").or(get("metadata.broker.list"));
+        let brokers = brokers.unwrap_or_default().trim().to_owned();
+        let protocol = get("security.protocol").unwrap_or_default().trim();
+        let tls = ["SSL", "SASL_SSL"]
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(protocol));
+        if let Err(error) = self.producer() {
+            let error = match error {
+                KrafkaError::Config { message, .. } => message.to_string(),
+                other => other.to_string(),
+            };
+            return Err(Error::config(origin, key, error));
         }
-        let kafka = kafka
-            .connect()
-            .await
-            .map_err(|e| Error::retryable(format!("kafka: cannot connect: {e}")))?;
-        let mut producer = kafka.producer();
-        producer = match self.get("acks") {
-            None | Some("all" | "-1") => producer.acks(Acks::All),
-            Some("1") => producer.acks(Acks::Leader),
-            Some("0") => producer.acks(Acks::None),
-            Some(other) => {
-                return Err(Error::permanent(format!(
-                    "kafka: unsupported acks {other:?}; expected all, 1 or 0"
-                )));
-            }
-        };
-        producer = match self
-            .get("compression.type")
-            .or(self.get("compression.codec"))
-        {
-            None | Some("none") => producer,
-            Some("gzip") => producer.compression(krafka::Compression::Gzip),
-            Some("snappy") => producer.compression(krafka::Compression::Snappy),
-            Some("lz4") => producer.compression(krafka::Compression::Lz4),
-            Some(other) => {
-                return Err(Error::permanent(format!(
-                    "kafka: unsupported compression {other:?}; expected gzip, snappy, lz4 or none"
-                )));
-            }
-        };
-        let producer = producer
-            .build()
-            .await
-            .map_err(|e| Error::retryable(format!("kafka: cannot start the producer: {e}")))?;
-        Ok((kafka, producer))
-    }
-
-    fn auth(&self) -> Result<Option<AuthConfig>> {
-        let protocol = self
-            .get("security.protocol")
-            .unwrap_or("PLAINTEXT")
-            .to_ascii_uppercase();
-        let mechanism = self
-            .get("sasl.mechanism")
-            .or(self.get("sasl.mechanisms"))
-            .unwrap_or("PLAIN")
-            .to_ascii_uppercase();
-        let user = self.get("sasl.username").unwrap_or_default();
-        let password = self.get("sasl.password").unwrap_or_default();
-        let sasl = match mechanism.as_str() {
-            "PLAIN" => AuthConfig::sasl_plain(user, password),
-            "SCRAM-SHA-256" => AuthConfig::sasl_scram_sha256(user, password),
-            "SCRAM-SHA-512" => AuthConfig::sasl_scram_sha512(user, password),
-            other => {
-                return Err(Error::permanent(format!(
-                    "kafka: sasl.mechanism {other} is not supported; expected PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512"
-                )));
-            }
-        };
-        Ok(match protocol.as_str() {
-            "PLAINTEXT" => None,
-            "SSL" => Some(AuthConfig::ssl(self.tls())),
-            "SASL_PLAINTEXT" => Some(sasl),
-            "SASL_SSL" => Some(sasl.with_tls(self.tls())),
-            other => {
-                return Err(Error::permanent(format!(
-                    "kafka: security.protocol {other} is not supported; expected PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL"
-                )));
-            }
+        Ok(KafkaTransport {
+            settings: self,
+            brokers,
+            tls,
+            producer: OnceCell::new(),
         })
     }
 
-    fn tls(&self) -> TlsConfig {
-        let mut tls = TlsConfig::new();
-        if let Some(ca) = self.get("ssl.ca.location") {
-            tls = tls.with_ca_cert(ca);
+    fn producer(&self) -> krafka::Result<ProducerBuilder> {
+        let mut properties = Properties::new();
+        properties.insert("client.id", "rustlineage");
+        for (name, value) in &self.properties {
+            properties.insert(name.as_str(), value.expose_secret());
         }
-        if let (Some(cert), Some(key)) = (
-            self.get("ssl.certificate.location"),
-            self.get("ssl.key.location"),
-        ) {
-            tls = tls.with_client_cert(cert, key);
+        let settings = Kafka::builder_from_properties(&properties)?
+            // Like librdkafka: a topic the producer has not seen is fetched (and created if the
+            // broker allows it) instead of failing.
+            .allow_auto_create_topics(true)
+            .producer()
+            .properties(&properties)?;
+        settings.validate()?;
+        Ok(settings)
+    }
+}
+
+impl KafkaTransport {
+    /// Produce to `topic` on the cluster reachable at `bootstrap_servers`.
+    pub fn builder(
+        bootstrap_servers: impl Into<String>,
+        topic: impl Into<String>,
+    ) -> KafkaTransportBuilder {
+        KafkaTransportBuilder {
+            topic: topic.into(),
+            message_key: None,
+            properties: BTreeMap::new(),
         }
-        tls
+        .property("bootstrap.servers", bootstrap_servers.into())
+    }
+
+    /// What the retry policy should make of a failure: a refused login or topic stays refused.
+    fn error(&self, what: &str, error: &KrafkaError) -> Error {
+        let message = format!("kafka: {what} {} failed: {error}", self.settings.topic);
+        if error.is_retriable() {
+            Error::retryable(message)
+        } else {
+            Error::permanent(message)
+        }
     }
 
     /// The Python client's default keys: `run:{ns}/{name}` of the root (else parent, else own)
@@ -189,25 +160,28 @@ impl KafkaTransport {
 impl Transport for KafkaTransport {
     async fn send(&self, event: &Event) -> Result<()> {
         let payload = super::to_json(event)?;
-        let producer = self.producer.get_or_try_init(|| self.connect()).await?;
+        let producer = self
+            .producer
+            .get_or_try_init(|| async { self.settings.producer()?.build().await })
+            .await
+            .map_err(|e| self.error("connecting for", &e))?;
         let key = self
+            .settings
             .message_key
             .clone()
             .unwrap_or_else(|| Self::key_for(event));
-        let (_, producer) = producer;
         producer
-            .send(Record::new(self.topic.as_str(), payload).key(key))
+            .send(Record::new(self.settings.topic.as_str(), payload).key(key))
             .await
             .map(|_| ())
-            .map_err(|e| Error::retryable(format!("kafka: send to {} failed: {e}", self.topic)))
+            .map_err(|e| self.error("send to", &e))
     }
 
     fn destination(&self) -> Destination {
-        let protocol = self.get("security.protocol").unwrap_or("PLAINTEXT");
         Destination::Kafka {
-            brokers: self.get("bootstrap.servers").unwrap_or_default().to_owned(),
-            topic: self.topic.clone(),
-            tls: protocol.eq_ignore_ascii_case("SSL") || protocol.eq_ignore_ascii_case("SASL_SSL"),
+            brokers: self.brokers.clone(),
+            topic: self.settings.topic.clone(),
+            tls: self.tls,
         }
     }
 }
@@ -233,67 +207,80 @@ pub(crate) fn from_config(
     }
     let cfg: Cfg = config::parse(value, origin, key)?;
     let _ = cfg.flush;
-    let mut transport = KafkaTransport {
-        topic: cfg.topic,
-        properties: BTreeMap::new(),
-        message_key: cfg.message_key,
-        producer: OnceCell::new(),
-    };
-    for (name, value) in cfg.config {
+    let properties = cfg.config.into_iter().map(|(name, value)| {
         let value = match value {
             serde_json::Value::String(s) => s,
             other => other.to_string(),
         };
-        transport.properties.insert(name, SecretString::from(value));
+        (name, SecretString::from(value))
+    });
+    KafkaTransportBuilder {
+        topic: cfg.topic,
+        message_key: cfg.message_key,
+        properties: properties.collect(),
     }
-    if transport.get("bootstrap.servers").is_none() {
-        return Err(Error::config(
-            origin,
-            &format!("{key}.config.bootstrap.servers"),
-            "is required",
-        ));
-    }
-    Ok(transport)
+    .build_from(origin, &format!("{key}.config"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krafka::auth::SecurityProtocol;
 
-    fn auth(protocol: &str, mechanism: &str) -> Result<Option<AuthConfig>> {
-        KafkaTransport::new("b:9092", "t")
-            .property("security.protocol", protocol)
-            .property("sasl.mechanism", mechanism)
-            .property("sasl.username", "u")
-            .property("sasl.password", "p")
-            .auth()
+    fn build(properties: &[(&str, &str)]) -> Result<KafkaTransport> {
+        let builder = KafkaTransport::builder("b:9092", "t");
+        properties
+            .iter()
+            .fold(builder, |b, (name, value)| b.property(*name, *value))
+            .build()
     }
 
     #[test]
     fn every_sasl_mechanism_composes_with_tls() {
         for mechanism in ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"] {
-            let config = auth("SASL_SSL", mechanism).unwrap().unwrap();
-            assert_eq!(
-                config.security_protocol(),
-                &SecurityProtocol::SaslSsl,
-                "{mechanism}"
-            );
-            let config = auth("sasl_plaintext", mechanism).unwrap().unwrap();
-            assert_eq!(config.security_protocol(), &SecurityProtocol::SaslPlaintext);
+            for (protocol, tls) in [("SASL_SSL", true), ("sasl_plaintext", false)] {
+                let kafka = build(&[
+                    ("security.protocol", protocol),
+                    ("sasl.mechanism", mechanism),
+                    ("sasl.username", "u"),
+                    ("sasl.password", "p"),
+                ]);
+                assert_eq!(kafka.unwrap().tls, tls, "{mechanism} {protocol}");
+            }
         }
-        assert!(auth("PLAINTEXT", "PLAIN").unwrap().is_none());
     }
 
     #[test]
-    fn unsupported_settings_are_named() {
-        let error = auth("SASL_SSL", "GSSAPI").unwrap_err().to_string();
-        assert!(
-            error.contains("GSSAPI") && error.contains("SCRAM-SHA-512"),
-            "{error}"
-        );
-        let error = auth("QUIC", "PLAIN").unwrap_err().to_string();
-        assert!(error.contains("QUIC"), "{error}");
+    fn bad_settings_are_refused_at_build_and_named_without_their_value() {
+        for (properties, expected) in [
+            (vec![("liger.ms", "s3cr3t")], "linger.ms"),
+            (vec![("acks", "s3cr3t")], "acks"),
+            (vec![("compression.type", "zstd")], "zstd"),
+            (vec![("ssl.keystore.location", "s3cr3t")], "PEM"),
+            (vec![("security.protocol", "s3cr3t")], "security.protocol"),
+            (
+                vec![
+                    ("security.protocol", "SASL_SSL"),
+                    ("sasl.password", "s3cr3t"),
+                ],
+                "sasl",
+            ),
+            (
+                vec![
+                    ("security.protocol", "SASL_SSL"),
+                    ("sasl.mechanism", "GSSAPI"),
+                ],
+                "sasl.mechanism",
+            ),
+            (vec![("bootstrap.servers", " ")], "bootstrap.servers"),
+        ] {
+            let error = build(&properties).unwrap_err();
+            let text = error.to_string();
+            assert!(
+                text.contains(expected) && !text.contains("s3cr3t"),
+                "{properties:?}: {text}"
+            );
+            assert!(!error.is_retryable());
+        }
     }
 
     #[test]

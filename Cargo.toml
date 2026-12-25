@@ -1,6 +1,6 @@
 [package]
 name = "rustlineage"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "OpenLineage for Rust: the lineage model, an async client, an embeddable lineage server with a web console, and a CLI"
 homepage = "https://hupe1980.github.io/rustlineage"
@@ -29,13 +29,14 @@ testing = ["client", "dep:jsonschema"]
 server = ["dep:axum", "dep:tokio", "tokio/net", "dep:futures-util", "dep:flate2", "dep:async-trait", "dep:tracing", "serde_json/raw_value"]
 # The console at `ui/`, embedded from `ui/dist` (`just ui` builds it).
 ui = ["server"]
-# The `rustlineage` binary: serve, tail, check.
-cli = ["server", "ui", "client", "dep:clap", "dep:anstream", "dep:anstyle", "dep:tracing-subscriber", "tokio/signal", "tokio/rt-multi-thread"]
+# The `rustlineage` binary: serve, graph, tail, check.
+cli = ["server", "ui", "client", "dep:clap", "dep:anstream", "dep:anstyle", "dep:tracing-subscriber", "reqwest/query", "tokio/signal", "tokio/rt-multi-thread"]
 
 [dependencies]
 jiff = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+# 1.0.157 fixes RUSTSEC-2026-0649, -0650 and -0659.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 thiserror = "2"
 uuid = { version = "1", features = ["serde", "v5", "v7"] }
 
@@ -46,9 +47,9 @@ axum = { version = "0.8", optional = true, default-features = false, features = 
 clap = { version = "4.6", optional = true, features = ["derive", "env", "wrap_help"] }
 flate2 = { version = "1", optional = true }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
-jsonschema = { version = "0.64", optional = true, default-features = false }
+jsonschema = { version = "0.66", optional = true, default-features = false }
 # aws-lc-rs: the same TLS crypto backend reqwest uses, so only one ships.
-krafka = { version = "0.33", optional = true, default-features = false, features = ["rustls-aws-lc-rs"] }
+krafka = { version = "0.41", optional = true, default-features = false, features = ["rustls-aws-lc-rs", "oauth-oidc"] }
 regex-lite = { version = "0.1", optional = true }
 reqwest = { version = "0.13", optional = true, default-features = false, features = ["json", "rustls", "form"] }
 secrecy = { version = "0.10", optional = true }
@@ -60,8 +61,8 @@ tracing-subscriber = { version = "0.3", optional = true, default-features = fals
 url = { version = "2", optional = true }
 
 [dev-dependencies]
-jsonschema = { version = "0.64", default-features = false }
-krafka = { version = "0.33", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
+jsonschema = { version = "0.66", default-features = false }
+krafka = { version = "0.41", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
 rcgen = "0.14"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "process"] }
@@ -69,7 +70,7 @@ tokio-rustls = "0.26"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 proptest = "1"
-testcontainers = "0.28"
+testcontainers = "0.29"
 
 [[bin]]
 name = "rustlineage"

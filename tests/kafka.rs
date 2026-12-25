@@ -5,7 +5,7 @@
 use krafka::Kafka;
 use krafka::consumer::AutoOffsetReset;
 use krafka::testing::FakeBroker;
-use rustlineage::{Client, Event, KafkaTransport};
+use rustlineage::{Client, Event, KafkaTransport, Transport};
 use std::time::{Duration, Instant};
 
 /// A parent and a child run: four events, all keyed by the root job.
@@ -25,7 +25,12 @@ async fn emit_tree(client: &Client) {
 async fn events_are_produced_with_the_python_message_keys() {
     let broker = FakeBroker::start().await.unwrap();
     broker.create_topic("lineage", 1);
-    let kafka = KafkaTransport::new(broker.bootstrap_servers(), "lineage").property("acks", "all");
+    let kafka = KafkaTransport::builder(broker.bootstrap_servers(), "lineage")
+        .property("acks", "all")
+        .property("linger.ms", "1")
+        .property("compression.type", "gzip")
+        .build()
+        .unwrap();
     let client = Client::builder().transport(kafka).build().unwrap();
     emit_tree(&client).await;
 
@@ -42,7 +47,10 @@ async fn events_are_produced_with_the_python_message_keys() {
 async fn a_fixed_message_key_is_used_for_every_event() {
     let broker = FakeBroker::start().await.unwrap();
     broker.create_topic("lineage", 1);
-    let kafka = KafkaTransport::new(broker.bootstrap_servers(), "lineage").message_key("all-mine");
+    let kafka = KafkaTransport::builder(broker.bootstrap_servers(), "lineage")
+        .message_key("all-mine")
+        .build()
+        .unwrap();
     let client = Client::builder().transport(kafka).build().unwrap();
     client
         .run("ns", "job")
@@ -57,6 +65,37 @@ async fn a_fixed_message_key_is_used_for_every_event() {
 }
 
 #[tokio::test]
+async fn a_refused_login_is_not_retried_and_a_broker_that_is_away_is() {
+    let broker = FakeBroker::start().await.unwrap();
+    broker.create_topic("lineage", 1);
+    broker.require_sasl_plain("svc", "right");
+    let event = Event::from(
+        rustlineage::RunEvent::start(uuid::Uuid::now_v7(), rustlineage::Job::new("ns", "job"))
+            .with_producer("https://example.com"),
+    );
+    let transport = |servers: &str, password: &str| {
+        KafkaTransport::builder(servers, "lineage")
+            .property("security.protocol", "SASL_PLAINTEXT")
+            .property("sasl.mechanism", "PLAIN")
+            .property("sasl.username", "svc")
+            .property("sasl.password", password)
+            .property("socket.connection.setup.timeout.ms", "500")
+            .build()
+            .unwrap()
+    };
+    let servers = broker.bootstrap_servers();
+    transport(&servers, "right").send(&event).await.unwrap();
+    let error = transport(&servers, "wr0ng").send(&event).await.unwrap_err();
+    assert!(!error.is_retryable(), "{error}");
+    assert!(!error.to_string().contains("wr0ng"), "{error}");
+    let error = transport("127.0.0.1:1", "right")
+        .send(&event)
+        .await
+        .unwrap_err();
+    assert!(error.is_retryable(), "{error}");
+}
+
+#[tokio::test]
 async fn a_real_broker_creates_the_topic_on_first_use() {
     let Ok(brokers) = std::env::var("RUSTLINEAGE_TEST_KAFKA") else {
         eprintln!("skipped: set RUSTLINEAGE_TEST_KAFKA=host:port to run against a broker");
@@ -64,7 +103,7 @@ async fn a_real_broker_creates_the_topic_on_first_use() {
     };
     let topic = format!("openlineage-test-{}", uuid::Uuid::now_v7());
     let client = Client::builder()
-        .transport(KafkaTransport::new(&brokers, &topic))
+        .transport(KafkaTransport::builder(&brokers, &topic).build().unwrap())
         .build()
         .unwrap();
     emit_tree(&client).await;

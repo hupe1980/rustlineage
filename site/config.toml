@@ -6,8 +6,6 @@ author = "hupe1980"
 
 compile_sass = true
 build_search_index = true
-generate_feeds = true
-feed_filenames = ["atom.xml"]
 
 # Every page is written as one document; `taxonomies` would add index pages nobody links to.
 taxonomies = []
@@ -46,7 +44,10 @@ license = "Apache-2.0 OR MIT"
 og_image = "og.png"
 
 # The one-line claim the whole site is arranged around.
-tagline = "lineage for Rust: report it, test it, see it"
+tagline = "OpenLineage for Rust: report it, test it, see it"
+
+# The OpenLineage release the crate implements.
+openlineage = "1.56"
 
 # The documentation sidebar: pages carry `weight`, the groups name which belong together.
 [[extra.nav]]
@@ -64,6 +65,39 @@ pages = ["server", "cli"]
 [[extra.nav]]
 title = "Run it"
 pages = ["security", "troubleshooting"]
+
+# Questions on the landing page, also its FAQ structured data.
+[[extra.faq]]
+q = "Does it work with Marquez, DataHub or other OpenLineage backends?"
+a = "Yes. The client sends standard OpenLineage events over HTTP, Kafka or files, configured like the Python and Java clients, so any backend that accepts OpenLineage receives them. The built-in server accepts the same ingest API as Marquez."
+
+[[extra.faq]]
+q = "Is there a lightweight alternative to Marquez for local use?"
+a = "rustlineage serve is one binary without a database: it takes the same ingest requests as Marquez, keeps events in memory or in a JSON lines file, and has a web console. Its read API is its own, and it runs as a single process."
+
+[[extra.faq]]
+q = "Can lineage reporting slow down or fail my job?"
+a = "No. Every emit ends within its retry deadline, the background queue drops and counts events instead of blocking when it is full, and a backend error is logged and counted — never returned as your job's error."
+
+[[extra.faq]]
+q = "Do I need the server to use the client?"
+a = "No. The client works with any OpenLineage backend, and the server works with any OpenLineage producer. Use either part alone, or both together."
+
+[[extra.faq]]
+q = "Can I run the server inside my own service?"
+a = "Yes. With the server feature, Lineage::router() is an axum router you mount next to your own routes, under any prefix; the console comes along. You can also query lineage directly from Rust."
+
+[[extra.faq]]
+q = "How do I see what depends on a table?"
+a = "Run rustlineage graph with the table's name. It prints everything upstream and downstream, from a lineage server or from a file of OpenLineage events, as a tree, a Mermaid diagram or JSON; --columns follows single columns."
+
+[[extra.faq]]
+q = "Which version of OpenLineage does it implement?"
+a = "OpenLineage 1.56, event schema 2-0-2, with all core facets typed and checked against the official JSON schemas. Unknown fields and custom facets are kept unchanged."
+
+[[extra.faq]]
+q = "How do I test the lineage my code emits?"
+a = "The testing feature gives you a recording client: run your code against it and assert on runs, inputs and outputs in plain cargo test, with every event checked against the bundled official schemas."
 
 [link_checker]
 # Links to a server on your own machine, as in "open http://127.0.0.1:5000/".

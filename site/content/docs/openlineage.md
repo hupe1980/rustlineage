@@ -65,12 +65,14 @@ or a dataset's role as input or output. The standard defines about forty — `sq
 `dataQualityAssertions` and more. Each carries `_producer` (who wrote it) and `_schemaURL` (its
 schema), so anyone can add their own facet next to the standard ones without breaking readers.
 
-Two facets do a lot of work:
+Three facets do a lot of work:
 
 - **`parent`** links a run to the run that started it — a task to its DAG run — so a backend can
   show the orchestration tree.
 - **`columnLineage`** on an output dataset says which input columns each output column came from:
   lineage down to columns.
+- **`lineage`** on a job or a dataset names the sources of each output explicitly, for jobs that
+  write several outputs from different inputs.
 
 ## Naming
 

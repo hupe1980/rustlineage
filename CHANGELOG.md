@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.0 — 2026-12-25
+
+### Breaking
+
+- `KafkaTransport::new` is now `KafkaTransport::builder(servers, topic)…build()?`. Properties are
+  checked at build: an unknown, unsupported or malformed one is refused by name instead of ignored,
+  and SASL needs an explicit `sasl.mechanism`.
+- `Store::append` takes a slice of events, kept all or none; `Store::replay` hands events to a
+  callback as they are read.
+- The server's graph shows current lineage: a completed run replaces the edges and column lineage
+  its job reported before.
+- A retried event is a duplicate only if its content is the same, not just its run, type and time.
+- `Assertion` has a `status`; `Limits` has a `max_batch`.
+
+### Added
+
+- OpenLineage 1.56.0, with the `parent` job facet (`facets::JobParent`).
+- `rustlineage graph`: upstream and downstream of a job or dataset, from a server or a file, as a
+  tree, Mermaid or JSON.
+- `POST /api/v1/lineage/batch` and `Lineage::ingest_batch`: many events in one write, with a report
+  of the refused ones.
+- The server reads `lineage` facets for edges and column lineage.
+- Kafka takes every connection and producer property by its Java or librdkafka name, OAuth
+  (`OAUTHBEARER`) included.
+- Releases carry a CycloneDX bill of materials and build provenance; see `SECURITY.md`.
+
+### Fixed
+
+- An event stored while its sender disconnected was missing from the index until a restart.
+- A write cut short by a full disk corrupted the event after it.
+- A last line without a line break was removed when the file was opened.
+- A stream follower stayed silent after a server with a memory store restarted.
+- Late events no longer replace newer facets, and a job's latest run is the one that began last.
+- A refused Kafka login is an error at once instead of being retried.
+- `serde_json` is at least 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
+
 ## 0.2.0 — 2026-12-03
 
 ### Breaking

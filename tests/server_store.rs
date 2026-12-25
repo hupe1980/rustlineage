@@ -161,11 +161,11 @@ struct Broken;
 
 #[async_trait]
 impl Store for Broken {
-    async fn append(&self, _: &StoredEvent) -> std::io::Result<()> {
+    async fn append(&self, _: &[StoredEvent]) -> std::io::Result<()> {
         Err(std::io::Error::other("disk full"))
     }
-    async fn replay(&self) -> std::io::Result<Vec<StoredEvent>> {
-        Ok(Vec::new())
+    async fn replay(&self, _: &mut (dyn FnMut(StoredEvent) + Send)) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -185,31 +185,24 @@ async fn a_failing_store_indexes_nothing() {
 async fn a_failing_store_answers_503() {
     let lineage = Lineage::open(Broken).await.unwrap();
     let server = rustlineage::testing::serve(lineage).await;
-    let body = serde_json::to_string(&run_events(1)[0]).unwrap();
-    let status = reqwest::Client::new()
-        .post(format!("{}/api/v1/lineage", server.url))
-        .header("content-type", "application/json")
-        .body(body)
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert_eq!(status, 503);
+    let event = serde_json::to_string(&run_events(1)[0]).unwrap();
+    for (route, body) in [("lineage/batch", format!("[{event}]")), ("lineage", event)] {
+        let request = reqwest::Client::new()
+            .post(format!("{}/api/v1/{route}", server.url))
+            .header("content-type", "application/json")
+            .body(body);
+        assert_eq!(request.send().await.unwrap().status(), 503, "{route}");
+    }
 }
 
 #[tokio::test]
 async fn the_memory_store_keeps_the_newest() {
     let store = MemoryStore::with_capacity(3);
     for seq in 1..=5 {
-        store.append(&StoredEvent::new(seq, "{}")).await.unwrap();
+        store.append(&[StoredEvent::new(seq, "{}")]).await.unwrap();
     }
-    let seqs: Vec<u64> = store
-        .replay()
-        .await
-        .unwrap()
-        .iter()
-        .map(|e| e.seq)
-        .collect();
+    let mut seqs = Vec::new();
+    store.replay(&mut |e| seqs.push(e.seq)).await.unwrap();
     assert_eq!(seqs, [3, 4, 5]);
 }
 
@@ -219,4 +212,103 @@ fn a_file_store_creates_missing_directories() {
     let path = dir.path().join("var/rustlineage/lineage.jsonl");
     JsonlStore::open(&path).unwrap();
     assert!(path.exists());
+}
+
+#[tokio::test]
+async fn a_last_line_without_a_line_break_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lineage.jsonl");
+    let events = run_events(3);
+    let json = |i: usize| serde_json::to_string(&events[i]).unwrap();
+    std::fs::write(&path, format!("{}\n{}", json(0), json(1))).unwrap();
+    let lineage = Lineage::open(JsonlStore::open(&path).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(lineage.events(0, 10).len(), 2);
+    lineage.ingest(events[2].clone()).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{}\n{}\n{}\n", json(0), json(1), json(2))
+    );
+}
+
+#[tokio::test]
+async fn an_event_repeated_in_the_file_is_shown_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lineage.jsonl");
+    let line = serde_json::to_string(&run_events(1)[0]).unwrap();
+    std::fs::write(&path, format!("{line}\n{line}\n")).unwrap();
+    let lineage = Lineage::open(JsonlStore::open(&path).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(lineage.events(0, 10).len(), 1);
+}
+
+/// A store that says when an append began and waits to be let go.
+#[derive(Default, Clone)]
+struct Slow {
+    began: std::sync::Arc<tokio::sync::Notify>,
+    go: std::sync::Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Store for Slow {
+    async fn append(&self, _: &[StoredEvent]) -> std::io::Result<()> {
+        self.began.notify_one();
+        self.go.notified().await;
+        Ok(())
+    }
+    async fn replay(&self, _: &mut (dyn FnMut(StoredEvent) + Send)) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn an_ingest_dropped_while_storing_is_still_shown() {
+    let store = Slow::default();
+    let lineage = Lineage::open(store.clone()).await.unwrap();
+    let event = run_events(1).remove(0);
+    let mut live = lineage.subscribe();
+    {
+        let ingest = lineage.ingest(event.clone());
+        tokio::select! {
+            _ = ingest => panic!("the store has not answered"),
+            () = store.began.notified() => {}
+        }
+    }
+    store.go.notify_one();
+    live.recv().await.unwrap();
+    assert_eq!(lineage.events(0, 10).len(), 1);
+    let retried = lineage.ingest(event).await.unwrap();
+    assert_eq!(retried, rustlineage::server::Ingested::Duplicate);
+}
+
+#[tokio::test]
+async fn a_failing_store_refuses_the_whole_batch() {
+    let lineage = Lineage::open(Broken).await.unwrap();
+    let batch = serde_json::to_vec(&run_events(3)).unwrap();
+    let error = lineage.ingest_batch(&batch).await.unwrap_err();
+    assert!(matches!(error, Error::Store(_)), "{error:?}");
+    assert!(lineage.namespaces().is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lineage.jsonl");
+    // Pretty-printed: each event still takes one line.
+    let batch = serde_json::to_vec_pretty(&run_events(3)).unwrap();
+    let before = {
+        let lineage = Lineage::open(JsonlStore::open(&path).unwrap())
+            .await
+            .unwrap();
+        let report = lineage.ingest_batch(&batch).await.unwrap();
+        assert_eq!(report.summary.successful, 3);
+        snapshot(&lineage)
+    };
+    let lineage = Lineage::open(JsonlStore::open(&path).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&lineage), before);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3);
 }

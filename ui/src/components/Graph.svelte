@@ -134,7 +134,7 @@
   <div class="controls glass" role="toolbar" aria-label="Graph">
     <div class="segmented" role="group" aria-label="Direction">
       {#each [["upstream", "Upstream"], ["both", "Both"], ["downstream", "Downstream"]] as [dir, word] (dir)}
-        <a class="seg" class:on={route.direction === dir} aria-current={route.direction === dir ? "true" : undefined} href={href({ ...route, direction: dir as NodeRoute["direction"] })}>{word}</a>
+        <a class={["seg", { on: route.direction === dir }]} aria-current={route.direction === dir ? "true" : undefined} href={href({ ...route, direction: dir as NodeRoute["direction"] })}>{word}</a>
       {/each}
     </div>
     <label class="depth">
@@ -146,7 +146,7 @@
       </select>
     </label>
     {#if route.kind === "dataset"}
-      <button class="seg toggle" class:on={route.columns} aria-pressed={route.columns} onclick={() => (location.hash = href({ ...route, columns: !route.columns }))}>
+      <button class={["seg toggle", { on: route.columns }]} aria-pressed={route.columns} onclick={() => (location.hash = href({ ...route, columns: !route.columns }))}>
         <span aria-hidden="true">⫶</span> Columns
       </button>
     {/if}
@@ -187,17 +187,18 @@
         </defs>
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
           {#each placed.paths as p (p.from + ">" + p.to)}
-            <path d={p.d} class="edge" class:hot={hot && near.has(p.from) && near.has(p.to) && (p.from === hot || p.to === hot)} marker-end="url(#arrow)" />
+            <path d={p.d} class={["edge", { hot: hot && near.has(p.from) && near.has(p.to) && (p.from === hot || p.to === hot) }]} marker-end="url(#arrow)" />
           {/each}
           {#each graph.nodes as node (node.id)}
-            {@const box = placed.boxes.get(node.id)}
+            {const box = $derived(placed.boxes.get(node.id))}
             {#if box}
-              {@const look = stateLook(node.state)}
+              {const look = $derived(stateLook(node.state))}
               <a
                 href={link(node)}
-                class="node {node.type}"
-                class:focus={node.id === focusId || (route.columns && node.type === "column" && node.namespace === route.namespace && node.name === route.name)}
-                class:dim={hot !== null && !near.has(node.id)}
+                class={["node", node.type, {
+                  focus: node.id === focusId || (route.columns && node.type === "column" && node.namespace === route.namespace && node.name === route.name),
+                  dim: hot !== null && !near.has(node.id),
+                }]}
                 aria-label={describe(node)}
                 onmouseenter={() => (hot = node.id)}
                 onmouseleave={() => (hot = null)}

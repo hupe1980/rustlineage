@@ -1,8 +1,8 @@
-//! Server: ingest one event, replay 10,000 from a file.
+//! Server: ingest one event, one synced to disk, 1,000 synced as a batch, replay 10,000 from a file.
 #![allow(missing_docs)]
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use rustlineage::server::{JsonlStore, Lineage};
+use rustlineage::server::{Durability, JsonlStore, Lineage};
 use rustlineage::{Dataset, Job, RunEvent};
 use uuid::Uuid;
 
@@ -38,6 +38,32 @@ fn server(c: &mut Criterion) {
         })
         .collect();
     std::fs::write(&path, lines).unwrap();
+    let synced = JsonlStore::open(dir.path().join("synced.jsonl"))
+        .unwrap()
+        .durability(Durability::Sync);
+    let synced = runtime.block_on(Lineage::open(synced)).unwrap();
+    let mut group = c.benchmark_group("synced");
+    group.sample_size(20);
+    group.bench_function("1 event", |b| {
+        b.iter(|| {
+            i += 1;
+            runtime.block_on(synced.ingest_json(&event(i))).unwrap()
+        })
+    });
+    group.bench_function("batch of 1,000", |b| {
+        b.iter(|| {
+            i += 1_000;
+            let events: Vec<_> = (i..i + 1_000)
+                .map(|i| String::from_utf8(event(i)).unwrap())
+                .collect();
+            let batch = format!("[{}]", events.join(","));
+            runtime
+                .block_on(synced.ingest_batch(batch.as_bytes()))
+                .unwrap()
+        })
+    });
+    group.finish();
+
     let mut group = c.benchmark_group("replay");
     group.sample_size(10);
     group.bench_function("10k events", |b| {

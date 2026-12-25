@@ -1,4 +1,4 @@
-//! `rustlineage`: serve lineage, follow it live, check events.
+//! `rustlineage`: serve lineage, follow it live, show its graph, check events.
 
 mod cli;
 
@@ -19,6 +19,8 @@ enum Command {
     Serve(cli::serve::Args),
     /// Follow a server's events live.
     Tail(cli::tail::Args),
+    /// Show what feeds a dataset or job, and what depends on it.
+    Graph(cli::graph::Args),
     /// Check OpenLineage events in files or standard input against the spec.
     Check(cli::check::Args),
 }
@@ -33,6 +35,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Check(args) => return cli::check::run(&args),
         Command::Serve(args) => runtime().block_on(cli::serve::run(args)),
+        Command::Graph(args) => runtime().block_on(cli::graph::run(args)),
         Command::Tail(args) => runtime().block_on(cli::tail::run(args)),
     };
     match result {

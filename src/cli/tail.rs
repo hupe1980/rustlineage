@@ -6,12 +6,8 @@ use std::time::Duration;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The server.
-    #[arg(long, env = "OPENLINEAGE_URL", default_value = "http://127.0.0.1:5000")]
-    url: String,
-    /// The server's token, if it has one.
-    #[arg(long, env = "RUSTLINEAGE_TOKEN", hide_env_values = true)]
-    token: Option<String>,
+    #[command(flatten)]
+    server: super::Server,
     /// Start after this sequence number instead of from now (0: every recent event).
     #[arg(long)]
     after: Option<u64>,
@@ -21,31 +17,24 @@ pub struct Args {
 }
 
 pub async fn run(args: Args) -> super::Result {
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .build()?;
-    let url = format!("{}/api/v1/stream", args.url.trim_end_matches('/'));
+    let http = super::Server::client()?;
+    let url = &args.server.url;
     let mut last = args.after;
     let mut wait = Duration::from_secs(1);
     loop {
-        let mut request = match last {
-            Some(after) => http.get(format!("{url}?after={after}")),
-            None => http.get(&url),
-        };
-        if let Some(token) = args.token.as_deref().filter(|t| !t.is_empty()) {
-            request = request.bearer_auth(token);
+        let mut request = args.server.get(&http, "stream");
+        if let Some(after) = last {
+            request = request.query(&[("after", after)]);
         }
         match request.send().await {
             Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
-                return Err(
-                    "the server wants a token: pass --token or set RUSTLINEAGE_TOKEN".into(),
-                );
+                return Err(super::TOKEN_WANTED.into());
             }
             Ok(response) if response.status().is_success() => {
                 if last.is_none() {
                     anstream::eprintln!(
                         "{}",
-                        paint(DIM, format!("following {} (Ctrl-C to stop)", args.url))
+                        paint(DIM, format!("following {url} (Ctrl-C to stop)"))
                     );
                 }
                 wait = Duration::from_secs(1);
@@ -69,8 +58,7 @@ pub async fn run(args: Args) -> super::Result {
                 paint(
                     WARN,
                     format!(
-                        "cannot reach {}: {error}; retrying in {}s",
-                        args.url,
+                        "cannot reach {url}: {error}; retrying in {}s",
                         wait.as_secs()
                     )
                 )

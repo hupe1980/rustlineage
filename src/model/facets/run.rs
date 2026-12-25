@@ -427,7 +427,7 @@ pub struct TestRun {
 facet!(
     TestRun,
     "test",
-    "1-0-1",
+    "1-0-2",
     "TestRunFacet",
     "TestRunFacet",
     [RunFacet]
@@ -439,7 +439,7 @@ facet!(
 pub struct TestExecution {
     /// Test name.
     pub name: String,
-    /// Outcome, e.g. `"pass"` or `"fail"`.
+    /// `"pass"`, `"fail"`, `"error"` (could not be evaluated) or `"skip"` (not executed).
     pub status: String,
     /// Configured severity.
     #[serde(default, skip_serializing_if = "Option::is_none")]

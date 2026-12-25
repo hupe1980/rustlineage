@@ -524,8 +524,8 @@ impl Index {
         JobSummary {
             namespace: namespace.clone(),
             name: name.clone(),
-            inputs: refs(&job.inputs),
-            outputs: refs(&job.outputs),
+            inputs: refs(&job.edges.inputs),
+            outputs: refs(&job.edges.outputs),
             latest_run: job
                 .runs
                 .front()
@@ -546,18 +546,15 @@ impl Index {
             summary: dataset_summary(&k, dataset),
             facets: dataset.facets.clone(),
             columns: dataset
-                .columns
-                .iter()
-                .map(|(field, sources)| {
-                    let sources = sources
-                        .iter()
-                        .map(|(namespace, name, field)| ColumnRef {
-                            namespace: namespace.clone(),
-                            name: name.clone(),
-                            field: field.clone(),
-                        })
-                        .collect();
-                    (field.clone(), sources)
+                .columns()
+                .map(|(field, _)| {
+                    let sources = dataset.sources(field).into_iter();
+                    let sources = sources.map(|(namespace, name, field)| ColumnRef {
+                        namespace,
+                        name,
+                        field,
+                    });
+                    (field.clone(), sources.collect())
                 })
                 .collect(),
         })
@@ -570,8 +567,8 @@ impl Index {
             job: NodeRef::from(&run.job),
             parent: run.parent,
             facets: run.facets.clone(),
-            inputs: refs(&run.inputs),
-            outputs: refs(&run.outputs),
+            inputs: refs(&run.edges.inputs),
+            outputs: refs(&run.edges.outputs),
             events: run
                 .events
                 .iter()
@@ -604,7 +601,12 @@ impl Index {
                 Id::Job(k) => self
                     .jobs
                     .get(k)
-                    .map(|j| (ids(&j.inputs, Id::Dataset), ids(&j.outputs, Id::Dataset)))
+                    .map(|j| {
+                        (
+                            ids(&j.edges.inputs, Id::Dataset),
+                            ids(&j.edges.outputs, Id::Dataset),
+                        )
+                    })
                     .unwrap_or_default(),
                 Id::Dataset(k) => self
                     .datasets
@@ -616,8 +618,7 @@ impl Index {
                     let sources = self
                         .datasets
                         .get(&(ns.clone(), name.clone()))
-                        .and_then(|d| d.columns.get(field))
-                        .map(|s| ids(s, Id::Column))
+                        .map(|d| ids(&d.sources(field), Id::Column))
                         .unwrap_or_default();
                     let targets = consumers
                         .as_ref()
@@ -632,7 +633,8 @@ impl Index {
         // Column lineage starts from every field of the dataset that has lineage either way.
         let roots: Vec<Id> = match (&start, query.columns) {
             (Id::Dataset(k), true) => {
-                let mut fields: BTreeSet<&String> = self.datasets[k].columns.keys().collect();
+                let mut fields: BTreeSet<&String> =
+                    self.datasets[k].columns().map(|(field, _)| field).collect();
                 if let Some(m) = &consumers {
                     let own = m.keys().filter(|(ns, name, _)| (ns, name) == (&k.0, &k.1));
                     fields.extend(own.map(|(_, _, field)| field));
@@ -759,7 +761,7 @@ impl Index {
     fn column_consumers(&self) -> HashMap<ColumnKey, BTreeSet<ColumnKey>> {
         let mut map: HashMap<ColumnKey, BTreeSet<ColumnKey>> = HashMap::new();
         for ((ns, name), dataset) in &self.datasets {
-            for (field, sources) in &dataset.columns {
+            for (field, sources) in dataset.columns() {
                 for source in sources {
                     map.entry(source.clone()).or_default().insert((
                         ns.clone(),

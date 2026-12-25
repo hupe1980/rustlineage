@@ -36,7 +36,7 @@ async fn daily_sales_reports_its_lineage() {
 | `recorder.events()` | everything sent, in order |
 | `recorder.single_run(ns, name)` | the one run of that job; with none it panics listing the jobs that were recorded, with several it lists their run ids |
 | `RecordedRun` | `id()`, `events()`, `event_types()`, `inputs()`, `outputs()`, `completed()`, `failed()` |
-| `recorder.assert_valid()` | every event against `OpenLineage.json` and every official facet against its schema (1.55.0, bundled — no network); custom facets are left alone |
+| `recorder.assert_valid()` | every event against `OpenLineage.json` and every official facet against its schema (1.56.0, bundled — no network); custom facets are left alone |
 | `recorder.assert_all_finished()` | every started run has COMPLETE, FAIL or ABORT |
 | `recorder.clear()` | forget what was recorded |
 

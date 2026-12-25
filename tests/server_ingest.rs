@@ -183,3 +183,79 @@ async fn job_and_dataset_events_are_indexed() {
     assert!(planned.runs.is_empty());
     assert!(server.lineage.dataset("s3://lake", "standalone").is_some());
 }
+
+#[tokio::test]
+async fn another_event_of_the_same_run_type_and_time_is_kept() {
+    let server = testing::server().await;
+    let first = event(Uuid::now_v7());
+    let mut second = first.clone();
+    second["outputs"] = json!([{"namespace": "s3://lake", "name": "daily"}]);
+    for body in [&first, &second] {
+        let body = body.to_string().into_bytes();
+        assert_eq!(post(&server.url, body, &[JSON]).await.0, 201);
+    }
+    assert_eq!(server.lineage.events(0, 10).len(), 2);
+    let job = server.lineage.job("analytics", "daily_sales").unwrap();
+    assert_eq!(job.summary.outputs[0].name, "daily");
+}
+
+#[tokio::test]
+async fn a_batch_keeps_the_good_events_and_names_the_bad() {
+    let server = testing::server().await;
+    let url = format!("{}/api/v1/lineage", server.url);
+    let good = event(Uuid::now_v7());
+    let mut invalid = event(Uuid::now_v7());
+    invalid["job"]["name"] = json!("");
+    let batch = json!([good, {"not": "an event"}, invalid, event(Uuid::now_v7()), good]);
+    let (status, report) = post_batch(&url, &batch, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(report["status"], "partial_success");
+    assert_eq!(
+        report["summary"],
+        json!({"received": 5, "successful": 3, "failed": 2, "retriable": 0, "non_retriable": 2})
+    );
+    assert_eq!(report["failed_events"][0]["index"], 1);
+    assert_eq!(report["failed_events"][1]["index"], 2);
+    let reason = report["failed_events"][1]["reason"].as_str().unwrap();
+    assert!(reason.contains("job.name"), "{reason}");
+    assert_eq!(
+        server.lineage.events(0, 10).len(),
+        2,
+        "the repeated one is stored once"
+    );
+}
+
+#[tokio::test]
+async fn batches_all_good_empty_all_bad_and_not_an_array() {
+    let server = testing::server().await;
+    let url = format!("{}/api/v1/lineage", server.url);
+    let good = json!([event(Uuid::now_v7()), event(Uuid::now_v7())]);
+    let (status, report) = post_batch(&url, &good, true).await;
+    assert_eq!((status, &report["status"]), (200, &json!("success")));
+    let (status, report) = post_batch(&url, &json!([]), false).await;
+    assert_eq!((status, &report["summary"]["received"]), (200, &json!(0)));
+    let (status, report) = post_batch(&url, &json!([1, {}]), false).await;
+    assert_eq!((status, &report["status"]), (400, &json!("failure")));
+    assert_eq!(report["failed_events"].as_array().unwrap().len(), 2);
+    let (status, _) = post_batch(&url, &event(Uuid::now_v7()), false).await;
+    assert_eq!(status, 400);
+    assert_eq!(server.lineage.events(0, 10).len(), 2);
+}
+
+async fn post_batch(url: &str, batch: &Value, gzip: bool) -> (u16, Value) {
+    let mut body = batch.to_string().into_bytes();
+    let mut request = reqwest::Client::new()
+        .post(format!("{url}/batch"))
+        .header("content-type", "application/json");
+    if gzip {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&body).unwrap();
+        body = encoder.finish().unwrap();
+        request = request.header("content-encoding", "gzip");
+    }
+    let response = request.body(body).send().await.unwrap();
+    (
+        response.status().as_u16(),
+        response.json().await.unwrap_or(Value::Null),
+    )
+}

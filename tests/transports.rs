@@ -226,12 +226,14 @@ async fn a_custom_transport_receives_validated_events_with_the_producer_set() {
 #[cfg(feature = "kafka")]
 #[test]
 fn kafka_debug_hides_property_values() {
-    let kafka = rustlineage::KafkaTransport::new("broker:9092", "lineage")
+    let kafka = rustlineage::KafkaTransport::builder("broker:9092", "lineage")
         .property("sasl.username", "svc")
-        .property("sasl.password", "s3cr3t");
-    let debug = format!("{kafka:?}");
-    assert!(
-        debug.contains("sasl.password") && !debug.contains("s3cr3t") && !debug.contains("svc"),
-        "{debug}"
-    );
+        .property("sasl.password", "s3cr3t")
+        .property("security.protocol", "SASL_SSL")
+        .property("sasl.mechanism", "PLAIN");
+    let transport = kafka.clone().build().unwrap();
+    for debug in [format!("{kafka:?}"), format!("{transport:?}")] {
+        assert!(!debug.contains("s3cr3t"), "{debug}");
+        assert!(!debug.contains("svc"), "{debug}");
+    }
 }

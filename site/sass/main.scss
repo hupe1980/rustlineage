@@ -503,20 +503,6 @@ img, svg { max-width: 100%; }
 
 // ── Diagrams ────────────────────────────────────────────────────────────────
 
-.mermaid {
-  margin: 0 0 1.5rem;
-  padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-raised);
-  overflow-x: auto;
-  text-align: center;
-}
-.mermaid svg { max-width: 100%; height: auto; }
-// Before the renderer runs there is nothing to see; reserving no height avoids
-// a jump, and the source block underneath is the fallback if it never does.
-.mermaid:empty { display: none; }
-
 // ── 404 ─────────────────────────────────────────────────────────────────────
 
 .notfound { padding: clamp(3rem, 2rem + 5vw, 6rem) 0 5rem; }

@@ -5,7 +5,7 @@ weight = 4
 +++
 
 `Client::from_env()` reads configuration the way the Python and Java clients do (contract of the
-Python client 1.55.0), so a mixed estate shares one `openlineage.yml`.
+Python client 1.56.0), so a mixed estate shares one `openlineage.yml`.
 
 ## A complete file
 
@@ -131,18 +131,23 @@ transport:
   messageKey: optional-fixed-key
   config:
     bootstrap.servers: broker-1:9092,broker-2:9092
-    acks: all                       # all, 1, 0
     compression.type: lz4           # gzip, snappy, lz4
+    linger.ms: 5
     security.protocol: SASL_SSL     # PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL
-    sasl.mechanism: SCRAM-SHA-512   # PLAIN, SCRAM-SHA-256, SCRAM-SHA-512
+    sasl.mechanism: SCRAM-SHA-512   # PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, OAUTHBEARER
     sasl.username: …
     sasl.password: …
     ssl.ca.location: /etc/kafka/ca.pem
 ```
 
+`config` takes the connection and producer properties of Kafka's Java client and of librdkafka, by
+either name. They are checked when the client is built, without a connection: an unknown or
+unsupported one is an error that names it, and suggests the closest name. `acks` is `all` unless
+set.
+
 Without `messageKey`, keys follow the Python client: `run:{namespace}/{name}` of the root job (else
-the parent, else the job itself), `job:…` and `dataset:…`. A topic that does not exist yet is created on first use when the broker
-allows it.
+the parent, else the job itself), `job:…` and `dataset:…`. A topic that does not exist yet is
+created on first use when the broker allows it.
 
 Python-only transports (`transform`, `msk_iam`, `datadog`, `gcplineage`, `amazon_datazone`, class
 paths) are refused by name.
@@ -176,6 +181,15 @@ let client = Client::builder()
 let client = Client::builder()
     .transport(HttpTransport::builder(url).oauth2(id, secret, token_url).gzip().build()?)
     .build()?;
+```
+
+A transport of your own is one method:
+
+```rust
+#[rustlineage::async_trait]
+impl Transport for MyQueue {
+    async fn send(&self, event: &Event) -> rustlineage::Result<()> { /* … */ }
+}
 ```
 
 ## Checking where events go

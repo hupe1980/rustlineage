@@ -381,8 +381,9 @@ fn a_kafka_section_needs_bootstrap_servers() {
         "work/openlineage.yml",
         "transport:\n  type: kafka\n  topic: t\n  config:\n    acks: all\n",
     );
-    let (_, key, _) = env.error();
-    assert_eq!(key, "transport.config.bootstrap.servers");
+    let (_, key, message) = env.error();
+    assert_eq!(key, "transport.config");
+    assert_eq!(message, "bootstrap.servers is required");
 }
 
 #[derive(Debug, Default)]
@@ -552,7 +553,7 @@ fn the_announcement_is_the_destination() {
 fn kafka_without_tls_is_plaintext_and_keeps_its_password_out() {
     let yaml = |protocol: &str| {
         format!(
-            "transport:\n  type: kafka\n  topic: lineage\n  config:\n    bootstrap.servers: kafka.internal:9092\n    security.protocol: {protocol}\n    sasl.username: u\n    sasl.password: s3cr3t\n"
+            "transport:\n  type: kafka\n  topic: lineage\n  config:\n    bootstrap.servers: kafka.internal:9092\n    security.protocol: {protocol}\n    sasl.mechanism: PLAIN\n    sasl.username: u\n    sasl.password: s3cr3t\n"
         )
     };
     let clear = Env::new().file("work/openlineage.yml", &yaml("SASL_PLAINTEXT"));

@@ -92,7 +92,7 @@
   {/if}
   <ul id="search-hits" role="listbox" aria-label="Results">
     {#each hits as hit, i (hit.type + hit.namespace + "\u0000" + hit.name)}
-      <li id={`hit-${i}`} role="option" aria-selected={i === active} class:active={i === active} onmousemove={() => (active = i)} onclick={() => go(hit)} onkeydown={() => {}}>
+      <li id={`hit-${i}`} role="option" aria-selected={i === active} class={{ active: i === active }} onmousemove={() => (active = i)} onclick={() => go(hit)} onkeydown={() => {}}>
         <span class="kind" aria-hidden="true">{hit.type === "job" ? "⚙︎" : "▤"}</span>
         <span class="text">
           <span class="name">{hit.type === "dataset" ? short(hit.name) : hit.name}</span>

@@ -1,5 +1,5 @@
 //! Events and every typed facet against the official OpenLineage JSON schemas vendored in
-//! `schemas/openlineage-1.55.0`.
+//! `schemas/openlineage-1.56.0`.
 //!
 //! For each facet type the test generates instances from the schema itself (every property
 //! filled, each `oneOf`/`enum` branch in turn), reads them into the type, writes them back and
@@ -23,7 +23,7 @@ const PRODUCER: &str = "https://example.test/producer";
 const VARIANTS: usize = 6;
 
 fn spec_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/openlineage-1.55.0")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/openlineage-1.56.0")
 }
 
 /// The vendored file for a schema URL (the fragment ignored); `None` if it is not one of ours.
@@ -254,6 +254,7 @@ fn every_typed_facet_matches_its_schema_and_every_schema_has_a_type() {
         JobType,
         JobTags,
         JobLineage,
+        JobParent,
         // dataset
         Schema,
         DataSource,

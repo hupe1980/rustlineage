@@ -653,7 +653,7 @@ pub struct DataQualityAssertions {
 facet!(
     DataQualityAssertions,
     "dataQualityAssertions",
-    "1-1-0",
+    "1-2-0",
     "DataQualityAssertionsDatasetFacet",
     "DataQualityAssertionsDatasetFacet",
     [InputDatasetFacet]
@@ -667,6 +667,10 @@ pub struct Assertion {
     pub assertion: String,
     /// `true` when no issues were found.
     pub success: bool,
+    /// `"pass"`, `"fail"`, `"error"` (could not be evaluated) or `"skip"` (not executed); takes
+    /// precedence over `success`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     /// Column checked; the whole dataset when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<String>,

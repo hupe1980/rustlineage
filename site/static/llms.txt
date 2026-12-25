@@ -1,0 +1,25 @@
+# rustlineage
+
+> OpenLineage for Rust: a typed event model, an async client, a lineage server with a web console, and a command line tool. Apache-2.0 OR MIT.
+
+- Install the library with `cargo add rustlineage`, the binary with `brew install hupe1980/tap/rustlineage` or `cargo install rustlineage --features cli`.
+- The client reads `openlineage.yml` and `OPENLINEAGE_*` like the OpenLineage Python and Java clients.
+- The server accepts the ingest API of Marquez on port 5000. Its read API is its own.
+
+## Docs
+
+- [Getting started](https://hupe1980.github.io/rustlineage/docs/getting-started/): Report your first run from Rust and see it in the console, in five minutes.
+- [How OpenLineage works](https://hupe1980.github.io/rustlineage/docs/openlineage/): The OpenLineage standard in brief: runs, jobs and datasets, the run lifecycle, facets, naming, and how producers, clients and backends fit together — and where this crate sits.
+- [The console](https://hupe1980.github.io/rustlineage/docs/console/): The web console of rustlineage serve: an overview of every job's latest run, the lineage graph around any job or dataset down to columns, runs with their errors, and events as they arrive.
+- [Configuration](https://hupe1980.github.io/rustlineage/docs/configuration/): Point the client somewhere: openlineage.yml and every OPENLINEAGE_* variable, the way the Python and Java clients read them.
+- [Delivery](https://hupe1980.github.io/rustlineage/docs/delivery/): What emit, spawn_emit, flush and shutdown promise when the backend is slow, down or picky — and why lineage never breaks the job.
+- [Testing](https://hupe1980.github.io/rustlineage/docs/testing/): Assert on lineage in cargo test: a recording client that checks every event against the official OpenLineage schemas.
+- [Server](https://hupe1980.github.io/rustlineage/docs/server/): Collect lineage from any OpenLineage producer and ask it questions — standalone with one command, or as a router inside your own service.
+- [Command line](https://hupe1980.github.io/rustlineage/docs/cli/): rustlineage serve, graph, tail and check: run a lineage server, see what a table depends on, watch events arrive, validate event files.
+- [Security](https://hupe1980.github.io/rustlineage/docs/security/): What the client and the server protect, and what stays your job.
+- [Troubleshooting](https://hupe1980.github.io/rustlineage/docs/troubleshooting/): Fix “nothing shows up” and friends: where events go, why they are dropped, how to see them.
+
+## Reference
+
+- [API reference](https://docs.rs/rustlineage): every public type, with examples
+- [Source](https://github.com/hupe1980/rustlineage): the repository

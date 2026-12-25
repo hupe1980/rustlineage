@@ -100,7 +100,13 @@ async fn a_gzip_bomb_stops_at_the_limit() {
     // Small on the wire, under the limit; 64 MiB once inflated.
     assert!(bomb.len() < 1024 * 1024, "{} bytes", bomb.len());
     let started = Instant::now();
-    assert_eq!(post(&server.url, bomb, true).await, 413);
+    assert_eq!(post(&server.url, bomb.clone(), true).await, 413);
+    let batch = reqwest::Client::new()
+        .post(format!("{}/api/v1/lineage/batch", server.url))
+        .header("content-type", "application/json")
+        .header("content-encoding", "gzip")
+        .body(bomb);
+    assert_eq!(batch.send().await.unwrap().status(), 413);
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "{:?}",
@@ -167,7 +173,7 @@ async fn too_many_column_edges_are_refused() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, Error::TooLarge(m) if m.contains("101 column")),
+        matches!(&error, Error::TooLarge(m) if m.contains("102 lineage sources")),
         "{error:?}"
     );
 }
@@ -293,4 +299,46 @@ async fn graph_depth_is_capped_at_20() {
         .unwrap();
     assert_eq!(graph.nodes.len(), 21, "the start and 20 hops");
     assert!(!graph.truncated);
+}
+
+#[tokio::test]
+async fn a_batch_past_the_limit_is_refused() {
+    let limits = Limits {
+        max_batch: 2,
+        ..Limits::default()
+    };
+    let lineage = Lineage::open_with(MemoryStore::new(), limits)
+        .await
+        .unwrap();
+    let batch = serde_json::to_vec(&[start("a"), start("b"), start("c")]).unwrap();
+    let error = lineage.ingest_batch(&batch).await.unwrap_err();
+    assert!(matches!(error, Error::TooLarge(_)), "{error:?}");
+    assert!(lineage.events(0, 10).is_empty());
+}
+
+#[tokio::test]
+async fn sources_in_lineage_facets_count_against_the_limit() {
+    let limits = Limits {
+        max_column_edges: 3,
+        ..Limits::default()
+    };
+    let lineage = Lineage::open_with(MemoryStore::new(), limits)
+        .await
+        .unwrap();
+    let mut event = serde_json::to_value(start("a")).unwrap();
+    let inputs: Vec<_> = (0..4)
+        .map(|i| json!({"namespace": "ns", "name": format!("in{i}"), "type": "DATASET"}))
+        .collect();
+    event["run"]["facets"] = json!({});
+    event["job"]["facets"]["lineage"] = json!({
+        "_producer": "https://example.com",
+        "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/LineageJobFacet.json",
+        "entries": [{"namespace": "ns", "name": "out", "type": "DATASET", "inputs": inputs}]
+    });
+    let error = lineage
+        .ingest_json(event.to_string().as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::TooLarge(_)), "{error:?}");
+    assert!(lineage.namespaces().is_empty());
 }
